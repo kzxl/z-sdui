@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SDUI PoC - Web Renderer</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <strong>SDUI PoC</strong>
+      <span class="sep">/</span>
+      <span>Web Renderer</span>
+      <span id="definitionInfo" class="muted"></span>
+      <span id="offlineBadge" class="badge badge-offline" hidden>Ngoại tuyến (cache)</span>
+    </div>
+    <div class="user-box">
+      <label for="userSelect">Người dùng demo</label>
+      <select id="userSelect">
+        <option value="admin">admin - toàn quyền</option>
+        <option value="editor">editor - không được xóa</option>
+        <option value="viewer">viewer - chỉ đọc</option>
+      </select>
+    </div>
+  </header>
+
+  <main id="app">
+    <div id="status" class="status" role="status"></div>
+    <div id="pageRoot"></div>
+  </main>
+
+  <div id="modalRoot"></div>
+  <div id="toastRoot" class="toast-root" aria-live="polite"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

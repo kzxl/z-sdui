@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Sdui.Contracts\Sdui.Contracts.csproj" />
+    <Content Include="..\..\samples\material-list.page.json" Link="samples\material-list.page.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,330 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://erp.example/schemas/ui-definition-1.0.json",
+  "title": "SDUI UI Definition (schema 1.0)",
+  "description": "UI Definition khai báo, không chứa mã C#/JavaScript/SQL/expression. Mọi component, action và validator phải nằm trong allowlist đã đăng ký ở server và runtime.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "id",
+    "version",
+    "module",
+    "title",
+    "requiredPermission",
+    "compatibility",
+    "dataSources",
+    "layout",
+    "forms",
+    "actions"
+  ],
+  "properties": {
+    "schemaVersion": { "const": "1.0" },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]*(\\.[a-z][a-z0-9-]*)+$",
+      "description": "Định danh trang, ví dụ mds.materials.list"
+    },
+    "version": {
+      "$ref": "#/$defs/semver",
+      "description": "Phiên bản bất biến của UI Definition (SemVer 2.0.0)"
+    },
+    "module": { "type": "string", "minLength": 2, "maxLength": 32 },
+    "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+    "requiredPermission": { "type": "string", "minLength": 1, "maxLength": 100 },
+    "compatibility": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["minRuntime", "requiredComponents"],
+      "properties": {
+        "minRuntime": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["web", "winforms"],
+          "properties": {
+            "web": { "$ref": "#/$defs/semver" },
+            "winforms": { "$ref": "#/$defs/semver" }
+          }
+        },
+        "requiredComponents": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "minVersion"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1, "maxLength": 60 },
+              "minVersion": { "$ref": "#/$defs/semver" }
+            }
+          }
+        }
+      }
+    },
+    "dataSources": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": { "$ref": "#/$defs/dataSource" }
+    },
+    "layout": { "$ref": "#/$defs/node" },
+    "forms": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/form" }
+    },
+    "actions": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": { "$ref": "#/$defs/action" }
+    }
+  },
+  "$defs": {
+    "semver": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+([+-][0-9A-Za-z.-]+)?$"
+    },
+    "permission": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]*(\\.[a-z][a-z0-9-]*)+$"
+    },
+    "dataSource": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "operation"],
+      "properties": {
+        "kind": { "enum": ["query", "lookup"] },
+        "operation": { "type": "string", "pattern": "^[a-z][a-zA-Z0-9]*\\.[a-zA-Z0-9]+$" },
+        "mode": { "enum": ["serverPaging"] },
+        "pageSize": { "type": "integer", "minimum": 1, "maximum": 200 },
+        "maxPageSize": { "type": "integer", "minimum": 1, "maximum": 500 },
+        "defaultSort": {
+          "type": "array",
+          "maxItems": 3,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["field", "direction"],
+            "properties": {
+              "field": { "type": "string", "minLength": 1, "maxLength": 60 },
+              "direction": { "enum": ["asc", "desc"] }
+            }
+          }
+        },
+        "fields": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^[a-z][a-zA-Z0-9]*$" }
+        },
+        "valueField": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "textField": { "type": "string", "minLength": 1, "maxLength": 60 }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "kind": { "const": "query" } } },
+          "then": {
+            "required": ["mode", "pageSize", "maxPageSize", "fields"],
+            "properties": {
+              "operation": { "type": "string", "pattern": "^[a-z][a-zA-Z0-9]*(\\.[a-zA-Z0-9]+)*\\.(list|query)$" }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "lookup" } } },
+          "then": { "required": ["valueField", "textField"] }
+        }
+      ]
+    },
+    "option": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["value", "label"],
+      "properties": {
+        "value": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "label": { "type": "string", "minLength": 1, "maxLength": 120 }
+      }
+    },
+    "column": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["field", "label", "type"],
+      "properties": {
+        "field": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "label": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "type": { "enum": ["string", "number", "datetime", "enum", "bool"] },
+        "width": { "type": "integer", "minimum": 40, "maximum": 800 },
+        "sortable": { "type": "boolean" },
+        "format": { "type": "string", "maxLength": 40 },
+        "options": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/option" }
+        }
+      },
+      "if": { "properties": { "type": { "const": "enum" } } },
+      "then": { "required": ["options"] }
+    },
+    "predicate": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "permission": { "$ref": "#/$defs/permission" },
+        "all": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/predicate" } },
+        "any": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/predicate" } },
+        "not": { "$ref": "#/$defs/predicate" }
+      }
+    },
+    "node": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "id"],
+      "properties": {
+        "type": {
+          "enum": ["page", "toolbar", "button", "dataGrid", "form", "textField", "lookUp", "select"]
+        },
+        "id": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]*$", "maxLength": 60 },
+        "title": { "type": "string", "maxLength": 160 },
+        "label": { "type": "string", "maxLength": 120 },
+        "icon": { "type": "string", "maxLength": 40 },
+        "style": { "enum": ["default", "primary", "danger"] },
+        "action": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "dataSource": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "rowKey": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "selectionMode": { "enum": ["none", "single", "multiple"] },
+        "requiresSelection": { "type": "boolean" },
+        "visibleWhen": { "$ref": "#/$defs/predicate" },
+        "children": {
+          "type": "array",
+          "maxItems": 200,
+          "items": { "$ref": "#/$defs/node" }
+        },
+        "columns": {
+          "type": "array",
+          "maxItems": 100,
+          "items": { "$ref": "#/$defs/column" }
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "type": { "const": "button" } } },
+          "then": { "required": ["label", "action"] }
+        },
+        {
+          "if": { "properties": { "type": { "const": "dataGrid" } } },
+          "then": { "required": ["dataSource", "rowKey", "columns"] }
+        },
+        {
+          "if": { "properties": { "type": { "const": "page" } } },
+          "then": { "required": ["children"] }
+        }
+      ]
+    },
+    "validator": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rule"],
+      "properties": {
+        "rule": { "enum": ["required", "maxLength", "pattern"] },
+        "value": { "type": "string", "maxLength": 300 },
+        "message": { "type": "string", "maxLength": 200 }
+      },
+      "if": { "properties": { "rule": { "const": "pattern" } } },
+      "then": {
+        "required": ["value", "message"],
+        "properties": { "value": { "minLength": 1, "maxLength": 300 } }
+      }
+    },
+    "formField": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["field", "label", "component"],
+      "properties": {
+        "field": { "type": "string", "pattern": "^[a-z][a-zA-Z0-9]*$", "maxLength": 60 },
+        "label": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "component": { "enum": ["textField", "lookUp", "select"] },
+        "required": { "type": "boolean" },
+        "readOnlyOnEdit": { "type": "boolean" },
+        "placeholder": { "type": "string", "maxLength": 120 },
+        "dataSource": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "valueField": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "textField": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "span": { "type": "integer", "minimum": 1, "maximum": 4 },
+        "options": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/option" }
+        },
+        "validators": {
+          "type": "array",
+          "maxItems": 10,
+          "items": { "$ref": "#/$defs/validator" }
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "component": { "const": "select" } } },
+          "then": { "required": ["options"] }
+        },
+        {
+          "if": { "properties": { "component": { "const": "lookUp" } } },
+          "then": { "required": ["dataSource", "valueField", "textField"] }
+        }
+      ]
+    },
+    "form": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "title", "fields"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "fields": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100,
+          "items": { "$ref": "#/$defs/formField" }
+        }
+      }
+    },
+    "action": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "permission"],
+      "properties": {
+        "type": { "enum": ["openForm", "command"] },
+        "form": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "mode": { "enum": ["create", "edit"] },
+        "loadRecord": { "type": "boolean" },
+        "permission": { "$ref": "#/$defs/permission" },
+        "submitAction": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "confirm": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["message"],
+          "properties": {
+            "title": { "type": "string", "maxLength": 120 },
+            "message": { "type": "string", "minLength": 1, "maxLength": 400 }
+          }
+        },
+        "onSuccess": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "closeForm": { "type": "boolean" },
+            "refresh": {
+              "type": "array",
+              "maxItems": 20,
+              "items": { "type": "string", "minLength": 1, "maxLength": 60 }
+            }
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "type": { "const": "openForm" } } },
+          "then": { "required": ["form", "mode", "submitAction"] }
+        }
+      ]
+    }
+  }
+}
