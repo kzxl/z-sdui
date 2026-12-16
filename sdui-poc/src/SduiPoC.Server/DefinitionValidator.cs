@@ -208,11 +208,8 @@ public static class DefinitionValidator
                                 Add("MAX_LENGTH_INVALID", vpath + ".value", "maxLength phải là số dương.");
                             if (validator.Rule == "pattern")
                             {
-                                try { _ = new Regex(validator.Value ?? string.Empty); }
-                                catch (ArgumentException)
-                                {
-                                    Add("PATTERN_INVALID", vpath + ".value", "Pattern không phải regex hợp lệ.");
-                                }
+                                if (!PatternPolicy.TryValidate(validator.Value, out var patternError))
+                                    Add("PATTERN_INVALID", vpath + ".value", "Pattern không hợp lệ hoặc không theo PatternPolicy: " + patternError);
                             }
                         }
                     }
@@ -230,6 +227,29 @@ public static class DefinitionValidator
         else
         {
             ValidateNode(def, def.Layout, "$.layout", components, contract, nodeIds, sortableFields, Add);
+        }
+
+        // defaultSort phải sortable trên dataGrid dùng dataSource đó, nếu không
+        // runtime query mặc định sẽ trả 400 INVALID_SORT_FIELD ngay sau publish.
+        if (def.DataSources != null)
+        {
+            foreach (var pair in def.DataSources)
+            {
+                var ds = pair.Value;
+                if (ds == null || ds.Kind != "query" || ds.DefaultSort == null) continue;
+                sortableFields.TryGetValue(pair.Key, out var sortable);
+                for (int i = 0; i < ds.DefaultSort.Count; i++)
+                {
+                    var sort = ds.DefaultSort[i];
+                    if (sort == null) continue;
+                    if (sortable == null || !sortable.Contains(sort.Field))
+                    {
+                        Add("DEFAULT_SORT_FIELD_NOT_SORTABLE",
+                            "$.dataSources." + pair.Key + ".defaultSort[" + i + "].field",
+                            "defaultSort.field '" + sort.Field + "' phải là cột sortable=true của dataGrid dùng dataSource '" + pair.Key + "'.");
+                    }
+                }
+            }
         }
 
         // ---------------- actions -----------------------------------------
@@ -328,6 +348,7 @@ public static class DefinitionValidator
                             Add("VALIDATOR_TYPE_MISMATCH", fpath + ".validators", "Validator '" + validator.Rule + "' chỉ dùng cho field kiểu string (hiện là '" + cf.Type + "').");
                     }
                 }
+                ValidateContractConstraints(field, cf, fpath, Add);
             }
 
             if (action.LoadRecord && contract.TryGetOperation(action.Operation, out var loadOp))
@@ -342,6 +363,76 @@ public static class DefinitionValidator
         }
 
         return issues;
+    }
+
+    /// <summary>
+    /// Đối chiếu validator khai báo trên form với constraint metadata của API
+    /// contract (required/maxLength/pattern). Form và contract phải khớp để
+    /// client không chặn dữ liệu hợp lệ hoặc cho qua dữ liệu server sẽ từ chối.
+    /// </summary>
+    private static void ValidateContractConstraints(
+        UiFormField field,
+        ContractField contractField,
+        string fpath,
+        Action<string, string, string> add)
+    {
+        bool formRequired = field.Required;
+        if (formRequired != contractField.Required)
+        {
+            add("FORM_REQUIRED_DRIFT", fpath + ".required",
+                "Form field '" + field.Field + "' required=" + (formRequired ? "true" : "false") +
+                " lệch contract required=" + (contractField.Required ? "true" : "false") + ".");
+        }
+
+        UiValidator? maxLengthValidator = null;
+        UiValidator? patternValidator = null;
+        if (field.Validators != null)
+        {
+            foreach (var validator in field.Validators)
+            {
+                if (validator == null) continue;
+                if (validator.Rule == "maxLength" && maxLengthValidator == null) maxLengthValidator = validator;
+                if (validator.Rule == "pattern" && patternValidator == null) patternValidator = validator;
+            }
+        }
+
+        if (contractField.MaxLength.HasValue)
+        {
+            if (maxLengthValidator == null)
+            {
+                add("FORM_MAX_LENGTH_DRIFT", fpath + ".validators",
+                    "Contract yêu cầu maxLength=" + contractField.MaxLength.Value + " cho field '" + field.Field + "' nhưng form không khai báo.");
+            }
+            else if (!int.TryParse(maxLengthValidator.Value, out int formMax) || formMax != contractField.MaxLength.Value)
+            {
+                add("FORM_MAX_LENGTH_DRIFT", fpath + ".validators",
+                    "maxLength trên form ('" + (maxLengthValidator.Value ?? "null") + "') lệch contract (" + contractField.MaxLength.Value + ") cho field '" + field.Field + "'.");
+            }
+        }
+        else if (maxLengthValidator != null)
+        {
+            add("FORM_MAX_LENGTH_DRIFT", fpath + ".validators",
+                "Form khai báo maxLength cho field '" + field.Field + "' nhưng contract không có constraint này.");
+        }
+
+        if (!string.IsNullOrEmpty(contractField.Pattern))
+        {
+            if (patternValidator == null)
+            {
+                add("FORM_PATTERN_DRIFT", fpath + ".validators",
+                    "Contract yêu cầu pattern cho field '" + field.Field + "' nhưng form không khai báo.");
+            }
+            else if (!string.Equals(patternValidator.Value, contractField.Pattern, StringComparison.Ordinal))
+            {
+                add("FORM_PATTERN_DRIFT", fpath + ".validators",
+                    "Pattern trên form lệch contract cho field '" + field.Field + "'.");
+            }
+        }
+        else if (patternValidator != null)
+        {
+            add("FORM_PATTERN_DRIFT", fpath + ".validators",
+                "Form khai báo pattern cho field '" + field.Field + "' nhưng contract không có constraint này.");
+        }
     }
 
     private static void ValidateCompatibility(
@@ -531,7 +622,12 @@ public static class DefinitionValidator
                         }
                         if (col.Sortable) sortable.Add(col.Field);
                     }
-                    sortableFields[node.DataSource ?? string.Empty] = sortable;
+                    if (!sortableFields.TryGetValue(node.DataSource ?? string.Empty, out var allSortable))
+                    {
+                        allSortable = new HashSet<string>(StringComparer.Ordinal);
+                        sortableFields[node.DataSource ?? string.Empty] = allSortable;
+                    }
+                    foreach (var sortableField in sortable) allSortable.Add(sortableField);
                 }
             }
         }

@@ -42,6 +42,20 @@ async function call(method, path, user, body, extraHeaders) {
   return { status: res.status, headers: res.headers, text, data, bytes: Buffer.byteLength(text, "utf8"), ms: performance.now() - started };
 }
 
+async function postRawDraft(rawText, user) {
+  const headers = { "Content-Type": "application/json" };
+  if (user) headers["X-Demo-User"] = user;
+  const res = await fetch(baseUrl + "/api/ui/admin/pages/" + PAGE_ID + "/drafts", {
+    method: "POST",
+    headers,
+    body: rawText
+  });
+  const text = await res.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch { data = null; }
+  return { status: res.status, text, data };
+}
+
 function errorCode(r) {
   return r.data && r.data.error ? r.data.error.code : null;
 }
@@ -321,6 +335,86 @@ async function main() {
 
   r = await call("GET", adminVersionsUrl, "admin");
   check(!r.data.versions.some(v => v.version === "9.8.0"), "Draft bị từ chối không được lưu vào registry");
+
+  // 8a-2. Probe regression (P0): pattern policy, constraint contract, defaultSort
+  //       sortable, property lạ và key trùng trong JSON thô.
+  function gateDraft(version, mutate) {
+    const def = deepClone(sample110);
+    def.version = version;
+    mutate(def);
+    return def;
+  }
+  function formField(def, fieldName) {
+    return def.forms["material.form"].fields.find(f => f.field === fieldName);
+  }
+
+  r = await postDraft(gateDraft("9.1.0", d => {
+    formField(d, "code").validators.find(v => v.rule === "pattern").value = "(?i)^[a-z]+$";
+  }), "admin");
+  check(r.status === 422 && issueCodes(r).includes("PATTERN_INVALID"),
+    "Gate: pattern .NET-only (?i) bị từ chối (PATTERN_INVALID)", "status=" + r.status + ", codes=" + issueCodes(r).join(","));
+
+  r = await postDraft(gateDraft("9.1.1", d => {
+    formField(d, "code").validators.find(v => v.rule === "pattern").value = "^(a+)+$";
+  }), "admin");
+  check(r.status === 422 && issueCodes(r).includes("PATTERN_INVALID"),
+    "Gate: pattern backtracking (a+)+ bị từ chối (PATTERN_INVALID)", "status=" + r.status);
+
+  r = await postDraft(gateDraft("9.2.0", d => {
+    formField(d, "name").validators.find(v => v.rule === "maxLength").value = "5";
+  }), "admin");
+  check(r.status === 422 && issueCodes(r).includes("FORM_MAX_LENGTH_DRIFT"),
+    "Gate: maxLength lệch contract bị từ chối (FORM_MAX_LENGTH_DRIFT)", "codes=" + issueCodes(r).join(","));
+
+  r = await postDraft(gateDraft("9.2.1", d => {
+    formField(d, "name").validators.push({ rule: "pattern", value: "^[0-9]+$" });
+  }), "admin");
+  check(r.status === 422 && issueCodes(r).includes("FORM_PATTERN_DRIFT"),
+    "Gate: form pattern lệch contract bị từ chối (FORM_PATTERN_DRIFT)", "codes=" + issueCodes(r).join(","));
+
+  r = await postDraft(gateDraft("9.2.2", d => {
+    formField(d, "code").required = false;
+  }), "admin");
+  check(r.status === 422 && issueCodes(r).includes("FORM_REQUIRED_DRIFT"),
+    "Gate: required lệch contract bị từ chối (FORM_REQUIRED_DRIFT)", "codes=" + issueCodes(r).join(","));
+
+  r = await postDraft(gateDraft("9.3.0", d => {
+    d.dataSources.materials.defaultSort = [{ field: "uomName", direction: "asc" }];
+  }), "admin");
+  check(r.status === 422 && issueCodes(r).includes("DEFAULT_SORT_FIELD_NOT_SORTABLE"),
+    "Gate: defaultSort không sortable bị từ chối (DEFAULT_SORT_FIELD_NOT_SORTABLE)", "codes=" + issueCodes(r).join(","));
+
+  r = await postDraft(gateDraft("9.4.0", d => { d.script = "alert(1)"; }), "admin");
+  check((r.status === 400 || r.status === 422) && !!errorCode(r),
+    "Gate: property lạ cấp root bị từ chối", "status=" + r.status + ", code=" + errorCode(r));
+
+  r = await postDraft(gateDraft("9.4.1", d => { findNode(d.layout, "dataGrid").eval = "alert(1)"; }), "admin");
+  check((r.status === 400 || r.status === 422) && !!errorCode(r),
+    "Gate: property lạ trong layout node bị từ chối", "status=" + r.status + ", code=" + errorCode(r));
+
+  const dupRaw = JSON.stringify(gateDraft("9.4.2", () => {})).replace(
+    '"version":"9.4.2"', '"version":"9.4.2","title":"Trùng key"');
+  r = await postRawDraft(dupRaw, "admin");
+  check(r.status === 422 && errorCode(r) === "DEFINITION_INVALID" && issueCodes(r).includes("DUPLICATE_KEY"),
+    "Gate: JSON key trùng bị từ chối (DUPLICATE_KEY)", "status=" + r.status + ", codes=" + issueCodes(r).join(","));
+
+  const dupCaseRaw = JSON.stringify(gateDraft("9.4.3", () => {})).replace(
+    '"version":"9.4.3"', '"version":"9.4.3","VERSION":"9.4.3"');
+  r = await postRawDraft(dupCaseRaw, "admin");
+  check(r.status === 422 && issueCodes(r).includes("DUPLICATE_KEY"),
+    "Gate: JSON key trùng khác hoa thường bị từ chối (DUPLICATE_KEY)", "status=" + r.status);
+
+  r = await call("GET", adminVersionsUrl, "admin");
+  check(!r.data.versions.some(v => v.version.startsWith("9.")), "Các draft 9.x bị từ chối không lưu vào registry");
+
+  r = await call("GET", "/api/ui/contract", "admin");
+  const createContract = r.data && Array.isArray(r.data.operations)
+    ? r.data.operations.find(o => o.id === "material.create") : null;
+  check(!!createContract && createContract.inputFields.code.maxLength === 30 &&
+    createContract.inputFields.code.pattern === "^[A-Za-z0-9_-]+$" &&
+    createContract.inputFields.name.required === true &&
+    createContract.inputFields.name.maxLength === 200,
+    "Contract manifest phơi constraint required/maxLength/pattern cho designer");
 
   // 8b. Tạo draft hợp lệ 1.1.0 từ sample.
   r = await postDraft(sample110, "admin", "Smoke lifecycle 1.1.0");

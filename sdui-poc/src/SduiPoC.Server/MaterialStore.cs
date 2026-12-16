@@ -4,19 +4,19 @@ namespace SduiPoC.Server;
 
 public sealed class Material
 {
-    public string Id { get; set; }
-    public string Code { get; set; }
-    public string Name { get; set; }
-    public string UomId { get; set; }
-    public string Status { get; set; }
-    public string RowVersion { get; set; }
+    public string Id { get; set; } = string.Empty;
+    public string Code { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public string UomId { get; set; } = string.Empty;
+    public string Status { get; set; } = string.Empty;
+    public string RowVersion { get; set; } = string.Empty;
     public DateTime UpdatedAt { get; set; }
 }
 
 public sealed class Uom
 {
-    public string Id { get; set; }
-    public string Name { get; set; }
+    public string Id { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
 }
 
 public sealed class WriteError
@@ -88,7 +88,7 @@ public sealed class MaterialStore
         }
     }
 
-    public Material GetById(string id)
+    public Material? GetById(string id)
     {
         lock (_sync)
         {
@@ -131,7 +131,7 @@ public sealed class MaterialStore
         return new QueryPage { Items = items, TotalCount = snapshot.Count };
     }
 
-    public Material Create(string code, string name, string uomId, string status)
+    public Material? Create(string code, string name, string uomId, string status)
     {
         lock (_sync)
         {
@@ -155,7 +155,7 @@ public sealed class MaterialStore
         }
     }
 
-    public Material Update(string id, string expectedRowVersion, string name, string uomId, string status, out WriteError error)
+    public Material? Update(string id, string expectedRowVersion, string name, string uomId, string status, out WriteError error)
     {
         lock (_sync)
         {

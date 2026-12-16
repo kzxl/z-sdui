@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Sdui.Contracts;
 
 namespace SduiPoC.Server;
@@ -101,7 +102,10 @@ public sealed class UiDefinitionRegistry
     private readonly JsonSerializerOptions _jsonOptions = new()
     {
         PropertyNameCaseInsensitive = true,
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        // Gate phải từ chối property lạ thay vì âm thầm bỏ qua rồi lưu rawJson
+        // chứa dữ liệu ngoài allowlist.
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
     };
 
     public ComponentRegistry Components => _components;

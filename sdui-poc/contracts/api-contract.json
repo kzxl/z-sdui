@@ -51,10 +51,10 @@
       "kind": "command",
       "permission": "material.create",
       "input": {
-        "code": { "type": "string" },
-        "name": { "type": "string" },
-        "uomId": { "type": "string" },
-        "status": { "type": "enum", "enumValues": ["Active", "Inactive"] }
+        "code": { "type": "string", "required": true, "maxLength": 30, "pattern": "^[A-Za-z0-9_-]+$" },
+        "name": { "type": "string", "required": true, "maxLength": 200 },
+        "uomId": { "type": "string", "required": true },
+        "status": { "type": "enum", "enumValues": ["Active", "Inactive"], "required": true }
       },
       "output": {
         "id": { "type": "string" },
@@ -71,10 +71,10 @@
       "kind": "command",
       "permission": "material.edit",
       "input": {
-        "code": { "type": "string" },
-        "name": { "type": "string" },
-        "uomId": { "type": "string" },
-        "status": { "type": "enum", "enumValues": ["Active", "Inactive"] }
+        "code": { "type": "string", "required": true, "maxLength": 30, "pattern": "^[A-Za-z0-9_-]+$" },
+        "name": { "type": "string", "required": true, "maxLength": 200 },
+        "uomId": { "type": "string", "required": true },
+        "status": { "type": "enum", "enumValues": ["Active", "Inactive"], "required": true }
       },
       "output": {
         "id": { "type": "string" },

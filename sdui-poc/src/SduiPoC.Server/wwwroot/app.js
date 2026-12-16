@@ -750,7 +750,11 @@
             if (!(new RegExp(rule.value)).test(value)) {
               errors[f.field] = rule.message || (f.label + " không đúng định dạng.");
             }
-          } catch (e) { /* pattern lỗi đã bị chặn ở publish gate */ }
+          } catch (e) {
+            // Fail-closed: pattern không parse được trên JS thì không cho submit
+            // thay vì âm thầm bỏ qua validation (gate đã chặn pattern loại này).
+            errors[f.field] = f.label + ": quy tắc kiểm tra không hợp lệ.";
+          }
         }
       }
     }

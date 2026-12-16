@@ -120,12 +120,17 @@ nên sinh từ OpenAPI/typed DTO metadata; PoC dùng file khai báo làm nguồn
 
 Publish gate (`DefinitionValidator.cs`) đối chiếu:
 
-- `dataSources.operation` tồn tại, đúng `kind` (query/lookup), field nằm trong output, `defaultSort` hợp lệ;
+- `dataSources.operation` tồn tại, đúng `kind` (query/lookup), field nằm trong output, `defaultSort`
+  phải là cột `sortable=true` của dataGrid dùng dataSource đó;
 - cột grid: field nằm trong `dataSource.fields` + contract output, `type` tương thích kiểu contract,
   option của cột enum nằm trong enum contract;
 - form: component đã đăng ký là form component; field nằm trong input của operation submit;
   `select` chỉ dùng cho field enum và option ⊆ enum; `maxLength`/`pattern` chỉ trên field kiểu string;
-  `loadRecord` yêu cầu field có trong output của operation load;
+  validator `required`/`maxLength`/`pattern` phải khớp constraint metadata trong contract;
+  pattern phải qua `PatternPolicy` (cú pháp dùng chung .NET/JS, giới hạn độ dài/lượng hóa,
+  compile `RegexOptions.NonBacktracking`); `loadRecord` yêu cầu field có trong output của operation load;
+- JSON thô: từ chối property lạ (`JsonUnmappedMemberHandling.Disallow`) và key trùng trong cùng object
+  (kể cả khác hoa thường); body draft giới hạn 1 MB;
 - action: `operation` bắt buộc, permission action phải khớp permission operation, action ID phải có
   handler server và map đúng operation (`ServerActionMap`);
 - layout: component/prop/validator/hint theo registry, `visibleWhen` chỉ dùng permission đã biết;
@@ -241,7 +246,7 @@ sdui-poc/
 | --- | --- | --- |
 | Build | `dotnet build SduiPoC.sln` | Thành công, 0 warning, 0 error |
 | JSON Schema | `npx -y ajv-cli@5 validate --spec=draft2020 -s schemas/ui-definition.schema.json -d "samples/*.page.json"` | Cả 1.0.0 và 1.1.0 hợp lệ |
-| Smoke API | `node tests/smoke-test.mjs http://localhost:5080` | **97/97 PASS**, gồm gate 13 issues, preview, publish, negotiation, fallback, rollback, dọn/khôi phục seed |
+| Smoke API | `node tests/smoke-test.mjs http://localhost:5080` | **109/109 PASS**, gồm gate 13 issues, regression P0 (pattern policy, constraint contract, defaultSort sortable, property lạ/key trùng), preview, publish, negotiation, fallback, rollback, dọn/khôi phục seed |
 | Desktop net462 | `SduiPoC.CompatCheck.exe http://localhost:5080 tests/compat-report.txt` | **28/28 PASS**, exit code 0, CLR 4.0.30319.42000 |
 | Web Renderer (trình duyệt) | Mở `/` và `/?preview=1.1.0` | Stable: `v1.0.0`, 50 dòng, không class striped; Preview (admin): `v1.1.0 • preview`, `grid striped dense`, `grid-wrap sticky-header`, 50 dòng |
 
@@ -253,12 +258,12 @@ WinForms net462 tải trang + 50 dòng khoảng 64–73 ms.
 
 1. **Registry in-memory**: version/draft mất khi restart; production cần lưu DB/bảng `UiDefinition`,
    `UiDefinitionVersion`, `UiPageActive` + khóa lạc quan khi publish/rollback, audit log người publish.
-2. **Publish gate chưa validate raw JSON Schema phía server**: DTO `System.Text.Json` bỏ qua property lạ
-   nên field rác ngoài DTO không bị bắt ở server (CI/designer đã chạy JSON Schema; test gate hiện kiểm
-   prop sai trên field có trong DTO). Production nên chạy JSON Schema trước khi deserialize hoặc bật
-   chế độ từ chối extension data.
-3. **Contract thủ công**: `api-contract.json` là nguồn thay thế; production nên sinh từ OpenAPI/typed DTO
-   và đưa so khớp contract vào CI khi API đổi.
+2. **Publish gate chưa chạy trực tiếp JSON Schema validator phía server**: gate đã từ chối property lạ
+   (strict deserialize) và key trùng ở raw JSON, nhưng luật schema 2020-12 vẫn chỉ chạy trong CI/designer;
+   production nên dùng cùng một JSON Schema validator ở server để tránh hai nguồn luật lệch nhau.
+3. **Contract thủ công**: `api-contract.json` là nguồn thay thế (đã có metadata
+   `required`/`maxLength`/`pattern` cho field input); production nên sinh từ OpenAPI/typed DTO
+   và đưa so khớp contract vào CI khi API đổi; server validation cũng nên sinh/đọc từ cùng metadata.
 4. **Hồ sơ client đang khai báo trong code renderer**: production nên lấy từ manifest registry/version
    build của client để tránh lệch khi nâng cấp; negotiation đã hỗ trợ sẵn tham số này.
 5. **Xác thực demo bằng header `X-Demo-User`**: production dùng OAuth 2.0/OIDC + PKCE, token ngắn hạn,

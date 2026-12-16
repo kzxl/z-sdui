@@ -156,14 +156,31 @@ public static class Program
             pageSize = Math.Clamp(pageSize, 1, Math.Max(1, ds.MaxPageSize));
 
             var defaultSort = ds.DefaultSort?.FirstOrDefault();
-            var sortField = string.IsNullOrWhiteSpace(req.SortField)
-                ? (defaultSort?.Field ?? "code")
-                : req.SortField;
+            var sortableFields = registry.GetSortableFields(version, dataSource);
+            string sortField;
+            if (!string.IsNullOrWhiteSpace(req.SortField))
+            {
+                sortField = req.SortField;
+                if (!sortableFields.Contains(sortField))
+                    return Error(400, "INVALID_SORT_FIELD", "Trường sắp xếp không được phép.");
+            }
+            else if (defaultSort != null && !string.IsNullOrWhiteSpace(defaultSort.Field) && sortableFields.Contains(defaultSort.Field))
+            {
+                sortField = defaultSort.Field;
+            }
+            else if (sortableFields.Count > 0)
+            {
+                // Phòng thủ cho definition cũ: gate đã chặn defaultSort không sortable,
+                // nhưng runtime vẫn không trả 400 cho query mặc định.
+                sortField = sortableFields.OrderBy(f => f, StringComparer.Ordinal).First();
+            }
+            else
+            {
+                return Error(400, "INVALID_SORT_FIELD", "Trường sắp xếp không được phép.");
+            }
             var sortDirection = string.IsNullOrWhiteSpace(req.SortDirection)
                 ? (defaultSort?.Direction ?? "asc")
                 : req.SortDirection;
-            if (!registry.GetSortableFields(version, dataSource).Contains(sortField))
-                return Error(400, "INVALID_SORT_FIELD", "Trường sắp xếp không được phép.");
             if (sortDirection != "asc" && sortDirection != "desc")
                 return Error(400, "INVALID_SORT_DIRECTION", "Hướng sắp xếp phải là asc hoặc desc.");
 
@@ -337,13 +354,37 @@ public static class Program
             if (!CanPublish(user)) return Error(403, "FORBIDDEN", "Cần quyền ui.publish.");
 
             using var ms = new MemoryStream();
-            await ctx.Request.Body.CopyToAsync(ms);
+            const int maxDefinitionBytes = 1024 * 1024;
+            var buffer = new byte[8192];
+            int read;
+            while ((read = await ctx.Request.Body.ReadAsync(buffer, ctx.RequestAborted)) > 0)
+            {
+                if (ms.Length + read > maxDefinitionBytes)
+                    return Error(413, "DEFINITION_TOO_LARGE", "UI Definition vượt quá giới hạn 1 MB.");
+                ms.Write(buffer, 0, read);
+            }
             var raw = ms.ToArray();
             if (raw.Length == 0) return Error(400, "EMPTY_BODY", "Body phải là JSON UI Definition.");
 
             UiPageDefinition? def;
             try { def = registry.Deserialize(raw); }
             catch (JsonException ex) { return Error(400, "INVALID_JSON", "Body không phải JSON UI Definition hợp lệ: " + ex.Message); }
+
+            List<ValidationIssue> rawIssues;
+            try { rawIssues = RawDefinitionGate.FindDuplicateKeys(raw); }
+            catch (JsonException ex) { return Error(400, "INVALID_JSON", "Body không phải JSON hợp lệ: " + ex.Message); }
+            if (rawIssues.Count > 0)
+            {
+                return Results.Json(new
+                {
+                    error = new
+                    {
+                        code = "DEFINITION_INVALID",
+                        message = "UI Definition vi phạm cấu trúc JSON (property trùng).",
+                        issues = rawIssues
+                    }
+                }, statusCode: 422);
+            }
 
             var notes = ctx.Request.Query["notes"].ToString();
             var result = registry.CreateDraft(pageId, def, raw, notes);
@@ -635,7 +676,19 @@ public static class Program
             else if (!CodePattern.IsMatch(code))
                 errors.Add(new UiFieldError { Field = "code", Message = "Mã chỉ gồm chữ, số, dấu gạch dưới hoặc gạch ngang." });
         }
-        else if (code.Length > 0 && !string.Equals(code, existing.Code, StringComparison.Ordinal))
+        else if (code.Length == 0)
+        {
+            errors.Add(new UiFieldError { Field = "code", Message = "Mã vật tư là bắt buộc." });
+        }
+        else if (code.Length > 30)
+        {
+            errors.Add(new UiFieldError { Field = "code", Message = "Mã vật tư tối đa 30 ký tự." });
+        }
+        else if (!CodePattern.IsMatch(code))
+        {
+            errors.Add(new UiFieldError { Field = "code", Message = "Mã chỉ gồm chữ, số, dấu gạch dưới hoặc gạch ngang." });
+        }
+        else if (!string.Equals(code, existing.Code, StringComparison.Ordinal))
         {
             errors.Add(new UiFieldError { Field = "code", Message = "Không được đổi mã vật tư." });
         }

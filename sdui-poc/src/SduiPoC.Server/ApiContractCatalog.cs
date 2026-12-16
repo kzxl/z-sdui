@@ -6,6 +6,9 @@ public sealed class ContractField
 {
     public string Type { get; set; } = string.Empty;
     public List<string> EnumValues { get; set; } = new();
+    public bool Required { get; set; }
+    public int? MaxLength { get; set; }
+    public string? Pattern { get; set; }
 }
 
 public sealed class ContractOperation
@@ -52,6 +55,10 @@ public sealed class ApiContractCatalog
             {
                 if (field == null) throw new InvalidOperationException("Field null trong operation: " + pair.Key);
                 field.EnumValues ??= new List<string>();
+                if (field.MaxLength.HasValue && field.MaxLength.Value <= 0)
+                    throw new InvalidOperationException("maxLength trong contract phải > 0 (" + pair.Key + ").");
+                if (!string.IsNullOrEmpty(field.Pattern) && !PatternPolicy.TryValidate(field.Pattern, out var patternError))
+                    throw new InvalidOperationException("Pattern trong contract không hợp lệ (" + pair.Key + "): " + patternError);
             }
             operations[pair.Key] = op;
         }
@@ -115,8 +122,22 @@ public sealed class ApiContractCatalog
                 id = p.Key,
                 kind = p.Value.Kind,
                 permission = p.Value.Permission,
-                inputFields = p.Value.Input.ToDictionary(f => f.Key, f => new { type = f.Value.Type, enumValues = f.Value.EnumValues }),
-                outputFields = p.Value.Output.ToDictionary(f => f.Key, f => new { type = f.Value.Type, enumValues = f.Value.EnumValues })
+                inputFields = p.Value.Input.ToDictionary(f => f.Key, f => new
+                {
+                    type = f.Value.Type,
+                    enumValues = f.Value.EnumValues,
+                    required = f.Value.Required,
+                    maxLength = f.Value.MaxLength,
+                    pattern = f.Value.Pattern
+                }),
+                outputFields = p.Value.Output.ToDictionary(f => f.Key, f => new
+                {
+                    type = f.Value.Type,
+                    enumValues = f.Value.EnumValues,
+                    required = f.Value.Required,
+                    maxLength = f.Value.MaxLength,
+                    pattern = f.Value.Pattern
+                })
             }).ToArray()
         };
     }

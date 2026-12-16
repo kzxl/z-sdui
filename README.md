@@ -36,7 +36,10 @@ chống lệch DTO/API contract. Không có mã C#/JS/SQL/expression nào từ s
    runtime) nhận active như trước; client đang render bản Published cũ vẫn query/action được.
 5. **API contract & DTO drift gate** (`contracts/api-contract.json`, `DefinitionValidator.cs`):
    dataSources/columns/form/action/compatibility được đối chiếu operation, field, kiểu dữ liệu, enum,
-   permission, action handler. Lỗi trả `422 DEFINITION_INVALID` kèm `issues[{ code, path, message }]`.
+   permission, action handler; contract khai báo thêm `required`/`maxLength`/`pattern` và gate đối chiếu
+   với validator trên form; `defaultSort` phải là cột `sortable=true`; pattern tuân theo `PatternPolicy`
+   (cú pháp dùng chung .NET/JS, giới hạn độ dài/lượng hóa, compile `NonBacktracking`); JSON thô bị từ chối
+   property lạ và key trùng. Lỗi trả `422 DEFINITION_INVALID` kèm `issues[{ code, path, message }]`.
 6. **Cache client**: published definition cache theo `(pageId, version, etag)` + `304`; draft
    `no-store`; offline dùng bản stable đã cache (chỉ đọc); preview cache khóa riêng.
 
@@ -162,13 +165,17 @@ curl -s -X POST -H "$AUTH" -H "Content-Type: application/json" \
 - `dotnet build SduiPoC.sln`: thành công, **0 warning, 0 error**.
 - JSON Schema (`ajv-cli@5`, draft2020): cả `material-list.page.json` và
   `material-list-1.1.0.page.json` hợp lệ.
-- `smoke-test.mjs`: **97/97 PASS** — gồm auth 401, phân quyền 403, phân trang 40.000 dòng,
+- `smoke-test.mjs`: **109/109 PASS** — gồm auth 401, phân quyền 403, phân trang 40.000 dòng,
   clamp `pageSize` 5000→200, ETag/304, CRUD, trùng mã, optimistic concurrency, version conflict,
   preview draft (`channel=preview`, editor bị `403 PREVIEW_FORBIDDEN`, đọc draft `404`),
   publish gate trả 13 issue đủ loại (`COMPONENT_PROP_NOT_ALLOWED`, `UNKNOWN_RENDERER_HINT`,
   `UNKNOWN_RENDERER_HINT_KEY`, `INVALID_RENDERER_HINT_VALUE`, `UNKNOWN_CAPABILITY`,
   `GRID_COLUMN_TYPE_MISMATCH`, `ACTION_OPERATION_DRIFT`, `ACTION_OPERATION_REQUIRED`,
-  `FORM_FIELD_NOT_IN_CONTRACT`, `COMPONENT_NOT_REGISTERED`), publish, capability negotiation
+  `FORM_FIELD_NOT_IN_CONTRACT`, `COMPONENT_NOT_REGISTERED`), regression từ z-probe
+  (`PATTERN_INVALID` cho pattern .NET-only/backtracking, `FORM_MAX_LENGTH_DRIFT`,
+  `FORM_PATTERN_DRIFT`, `FORM_REQUIRED_DRIFT`, `DEFAULT_SORT_FIELD_NOT_SORTABLE`,
+  property lạ root/layout bị từ chối, `DUPLICATE_KEY` cho key trùng, contract manifest phơi
+  constraint), publish, capability negotiation
   (client đủ → `1.1.0`, thiếu `dataGrid@1.1.0` hoặc `grid.rowStyling` → fallback `1.0.0`,
   runtime lạ → `409 NO_COMPATIBLE_UI_VERSION`, legacy → active), rollback, xóa version và khôi phục seed.
 - `CompatCheck` (net462/C# 6, CLR `4.0.30319.42000`): **28/28 PASS**, exit code 0 — gồm tải UI
@@ -190,9 +197,9 @@ Số đo PoC (localhost, in-memory — **không phải benchmark production**):
 
 - Registry version nằm in-memory: restart server đưa về seed (`1.0.0` published active, `1.1.0` draft);
   chưa có DB/audit log publish.
-- Publish gate kiểm tra DTO sau khi deserialize + registry + API contract; chưa chạy raw JSON Schema
-  phía server (JSON Schema đã chạy ở CI/designer). Production nên validate schema trước khi deserialize
-  hoặc từ chối property lạ.
+- Publish gate kiểm tra cấu trúc JSON thô (property lạ, key trùng) rồi validate DTO + registry + API
+  contract + constraint; chưa chạy trực tiếp file JSON Schema 2020-12 phía server (schema vẫn dùng ở
+  CI/designer). Production nên chạy cùng một JSON Schema validator ở server để tránh hai nguồn luật.
 - `contracts/api-contract.json` là nguồn thay thế; production nên sinh từ OpenAPI/typed DTO.
 - Hồ sơ runtime của client đang khai báo trong code renderer; production nên lấy từ manifest/version build.
 - Chưa tích hợp DevExpress thật (không có assembly trong môi trường build); `rendererHints.devexpress`
