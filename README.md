@@ -1,4 +1,4 @@
-# SDUI ERP — Server-Driven UI cho ERP WinForms/Web
+# z-sdui — Server-Driven UI cho ERP WinForms/Web
 
 Repo quản lý báo cáo nghiên cứu khả thi và PoC đã tinh chỉnh cho kiến trúc **Server-Driven UI**:
 

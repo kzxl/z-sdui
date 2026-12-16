@@ -1,6 +1,6 @@
 # Tinh chỉnh PoC SDUI — phương án tối ưu có kiểm chứng
 
-Tài liệu này ghi lại các quyết định kỹ thuật của bản tinh chỉnh demo trong repo `sdui-erp`.
+Tài liệu này ghi lại các quyết định kỹ thuật của bản tinh chỉnh demo trong repo `z-sdui`.
 Báo cáo nền vẫn là [`../bao-cao-sdui-erp.md`](../bao-cao-sdui-erp.md) (14 mục, nghiên cứu khả thi ban đầu);
 phần dưới đây mô tả lớp tinh chỉnh đã được **hiện thực và chạy kiểm chứng**, không chỉ nêu ý tưởng.
 
