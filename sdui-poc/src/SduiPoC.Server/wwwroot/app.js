@@ -38,7 +38,13 @@
     gridNode: null,
     toolbarButtons: [],
     pager: null,
-    lookups: {}
+    lookups: {},
+    // Chống race: mỗi lần loadPage/loadRows có sequence riêng + AbortController;
+    // response cũ về muộn bị bỏ qua, không ghi đè state/cache của lượt mới.
+    loadSeq: 0,
+    rowsSeq: 0,
+    loadAbort: null,
+    rowsAbort: null
   };
 
   // -------------------------------------------------------------------------
@@ -98,9 +104,14 @@
   }
 
   function definitionCacheKey(version) { return NS + ".definition." + PAGE_ID + "." + version; }
-  function sessionCacheKey() {
-    var preview = previewParam();
-    return NS + ".session." + PAGE_ID + "." + state.user + (preview ? ".preview." + preview : "");
+  function sessionCacheKey(user, preview) {
+    var p = preview !== undefined ? preview : previewParam();
+    var u = user !== undefined ? user : state.user;
+    return NS + ".session." + PAGE_ID + "." + u + (p ? ".preview." + p : "");
+  }
+
+  function newAbortController() {
+    return typeof AbortController !== "undefined" ? new AbortController() : null;
   }
 
   // -------------------------------------------------------------------------
@@ -115,13 +126,17 @@
 
   async function rawRequest(url, options) {
     var opts = options || {};
-    var headers = Object.assign({ "X-Demo-User": state.user }, opts.headers || {});
+    var headers = Object.assign({ "X-Demo-User": opts.user || state.user }, opts.headers || {});
     var fetchOpts = { method: opts.method || "GET", headers: headers, cache: "no-store" };
+    if (opts.signal) fetchOpts.signal = opts.signal;
     if (opts.body !== undefined) fetchOpts.body = JSON.stringify(opts.body);
     var response;
     try {
       response = await window.fetch(url, fetchOpts);
     } catch (netErr) {
+      if (netErr && netErr.name === "AbortError") {
+        throw new ApiError("Yêu cầu đã bị hủy.", -1);
+      }
       throw new ApiError("Không kết nối được máy chủ.", 0);
     }
     var text = "";
@@ -145,29 +160,29 @@
   // -------------------------------------------------------------------------
   // Luồng tải trang: session -> definition (ETag/304, fallback cache offline)
   // -------------------------------------------------------------------------
-  async function fetchSession() {
+  async function fetchSession(user, preview, signal) {
     var params = new URLSearchParams();
     params.set("runtime", CLIENT_PROFILE.runtime);
     params.set("runtimeVersion", CLIENT_PROFILE.runtimeVersion);
     params.set("components", CLIENT_PROFILE.components.join(","));
     params.set("capabilities", CLIENT_PROFILE.capabilities.join(","));
-    var preview = previewParam();
     if (preview) params.set("preview", preview);
     var r = await rawRequest(
       "/api/ui/session/" + encodeURIComponent(PAGE_ID) + "?" + params.toString(),
-      { method: "GET" });
+      { method: "GET", user: user, signal: signal });
     if (!r.ok) throw new ApiError(errorMessage(r), r.status);
     return r.data;
   }
 
-  async function fetchDefinition(session) {
+  async function fetchDefinition(session, user, signal) {
     var cacheKey = definitionCacheKey(session.version);
     var cached = readJson(cacheKey);
     var headers = {};
     if (cached && cached.etag === session.definitionEtag) {
       headers["If-None-Match"] = cached.etag;
     }
-    var r = await rawRequest(session.definitionUrl, { method: "GET", headers: headers });
+    var r = await rawRequest(session.definitionUrl,
+      { method: "GET", headers: headers, user: user, signal: signal });
     if (r.status === 304 && cached) return cached.definition;
     if (!r.ok) throw new ApiError(errorMessage(r), r.status);
     if (!r.data) throw new ApiError("UI Definition không phải JSON hợp lệ.", r.status);
@@ -176,6 +191,19 @@
   }
 
   async function loadPage(initial) {
+    // Snapshot người dùng + preview + sequence cho riêng lượt tải này; request
+    // cũ đang bay bị abort và mọi response cũ về muộn đều bị bỏ qua.
+    var user = state.user;
+    var preview = previewParam();
+    var loadId = ++state.loadSeq;
+    state.rowsSeq++;
+    if (state.rowsAbort) { state.rowsAbort.abort(); state.rowsAbort = null; }
+    if (state.loadAbort) state.loadAbort.abort();
+    var controller = newAbortController();
+    state.loadAbort = controller;
+    var signal = controller ? controller.signal : undefined;
+    var isStale = function () { return loadId !== state.loadSeq; };
+
     setStatus("Đang thiết lập phiên và tải UI Definition...");
     state.offline = false;
     var badge = $("offlineBadge");
@@ -184,11 +212,13 @@
     // 1) Session
     var session;
     try {
-      session = await fetchSession();
-      writeJson(sessionCacheKey(), session);
+      session = await fetchSession(user, preview, signal);
+      if (isStale()) return;
+      writeJson(sessionCacheKey(user, preview), session);
     } catch (err) {
+      if (isStale()) return;
       if (err.status === 0) {
-        var cachedSession = readJson(sessionCacheKey());
+        var cachedSession = readJson(sessionCacheKey(user, preview));
         if (cachedSession) {
           session = cachedSession;
           state.offline = true;
@@ -202,21 +232,30 @@
       }
     }
 
-    // 2) Definition
+    // 2) Definition: chỉ fallback cache khi lỗi mạng (status 0); lỗi HTTP
+    //    như 403/404/500 phải hiển thị đúng lỗi, không âm thầm dùng UI cũ.
     var definition;
     try {
-      definition = await fetchDefinition(session);
+      definition = await fetchDefinition(session, user, signal);
+      if (isStale()) return;
     } catch (err2) {
-      var cachedDef = readJson(definitionCacheKey(session.version));
-      if (cachedDef && cachedDef.definition) {
-        definition = cachedDef.definition;
-        state.offline = true;
+      if (isStale()) return;
+      if (err2.status === 0) {
+        var cachedDef = readJson(definitionCacheKey(session.version));
+        if (cachedDef && cachedDef.definition) {
+          definition = cachedDef.definition;
+          state.offline = true;
+        } else {
+          setStatus("Không kết nối được máy chủ và chưa có UI Definition trong cache.", true);
+          return;
+        }
       } else {
         setStatus(err2.message, true);
         return;
       }
     }
 
+    if (isStale()) return;
     state.session = session;
     state.definition = definition;
     if (badge) badge.hidden = !state.offline;
@@ -523,15 +562,23 @@
       setStatus("Ngoại tuyến: chỉ hiển thị dữ liệu đã có.", true);
       return;
     }
-    if (!state.gridNode) return;
+    if (!state.gridNode || !state.session) return;
     var desiredPage = targetPage && targetPage > 0 ? targetPage : state.page;
+    var requestId = ++state.rowsSeq;
+    if (state.rowsAbort) state.rowsAbort.abort();
+    var controller = newAbortController();
+    state.rowsAbort = controller;
+    var signal = controller ? controller.signal : undefined;
+    var user = state.user;
+    var gridNode = state.gridNode;
+    var definitionVersion = state.session.version;
     var started = Date.now();
     state.loading = true;
     renderRows();
     setStatus("Đang tải dữ liệu...");
 
     var body = {
-      definitionVersion: state.session.version,
+      definitionVersion: definitionVersion,
       page: desiredPage,
       pageSize: state.pageSize,
       sortField: state.sortField,
@@ -541,17 +588,20 @@
     var r;
     try {
       r = await rawRequest(
-        "/api/ui/runtime/query/" + encodeURIComponent(PAGE_ID) + "/" + encodeURIComponent(state.gridNode.dataSource),
-        { method: "POST", headers: { "Content-Type": "application/json" }, body: body });
+        "/api/ui/runtime/query/" + encodeURIComponent(PAGE_ID) + "/" + encodeURIComponent(gridNode.dataSource),
+        { method: "POST", headers: { "Content-Type": "application/json" }, body: body, user: user, signal: signal });
     } catch (err) {
+      if (requestId !== state.rowsSeq) return;
       state.loading = false;
       renderRows();
       setStatus(err.message, true);
       return;
     }
 
+    if (requestId !== state.rowsSeq) return;
     state.loading = false;
-    if (r.status === 409 && r.data && r.data.error && r.data.error.code === "UI_VERSION_CONFLICT") {
+    if (r.status === 409 && r.data && r.data.error &&
+        (r.data.error.code === "UI_VERSION_CONFLICT" || r.data.error.code === "UI_VERSION_REVOKED")) {
       toast("Phiên bản giao diện đã thay đổi. Đang tải lại...", "warn");
       await loadPage(false);
       return;
@@ -604,7 +654,8 @@
   }
 
   async function handleVersionConflict(r) {
-    if (r && r.status === 409 && r.data && r.data.error && r.data.error.code === "UI_VERSION_CONFLICT") {
+    if (r && r.status === 409 && r.data && r.data.error &&
+        (r.data.error.code === "UI_VERSION_CONFLICT" || r.data.error.code === "UI_VERSION_REVOKED")) {
       toast("Phiên bản giao diện đã thay đổi. Đang tải lại...", "warn");
       closeModal();
       await loadPage(false);
@@ -947,6 +998,11 @@
         state.user = select.value;
         state.selectedId = null;
         state.renderedVersion = null;
+        state.rows = [];
+        state.totalCount = 0;
+        state.page = 1;
+        renderRows();
+        updatePager();
         loadPage(true);
       });
     }

@@ -179,7 +179,10 @@ namespace SduiPoC.WinForms
             _prevButton.Height = 28;
             _prevButton.FlatStyle = FlatStyle.Flat;
             _prevButton.Margin = new Padding(0, 0, 8, 0);
-            _prevButton.Click += async delegate(object s, EventArgs e) { await LoadRowsAsync(_page - 1); };
+            _prevButton.Click += delegate(object s, EventArgs e)
+            {
+                RunSafeAsync(delegate { return LoadRowsAsync(_page - 1); });
+            };
 
             _nextButton = new Button();
             _nextButton.Text = "Sau";
@@ -187,7 +190,10 @@ namespace SduiPoC.WinForms
             _nextButton.Height = 28;
             _nextButton.FlatStyle = FlatStyle.Flat;
             _nextButton.Margin = new Padding(0, 0, 0, 0);
-            _nextButton.Click += async delegate(object s, EventArgs e) { await LoadRowsAsync(_page + 1); };
+            _nextButton.Click += delegate(object s, EventArgs e)
+            {
+                RunSafeAsync(delegate { return LoadRowsAsync(_page + 1); });
+            };
 
             pagerRight.Controls.Add(_prevButton);
             pagerRight.Controls.Add(_nextButton);
@@ -212,7 +218,30 @@ namespace SduiPoC.WinForms
             Controls.Add(_toolbarPanel);
             Controls.Add(topBar);
 
-            Load += async delegate(object sender, EventArgs e) { await LoadPageAsync(true); };
+            Load += delegate(object sender, EventArgs e)
+            {
+                RunSafeAsync(delegate { return LoadPageAsync(true); });
+            };
+        }
+
+        // Mọi luồng async void từ event handler phải đi qua đây để không có
+        // exception nào thoát ra message loop (tránh crash ứng dụng WinForms).
+        private async void RunSafeAsync(Func<Task> action)
+        {
+            try
+            {
+                await action();
+            }
+            catch (Exception ex)
+            {
+                SetStatus("Lỗi không mong đợi: " + ex.Message, true);
+            }
+        }
+
+        private static bool IsVersionConflict(SduiApiException ex)
+        {
+            return ex != null &&
+                (ex.ErrorCode == "UI_VERSION_CONFLICT" || ex.ErrorCode == "UI_VERSION_REVOKED");
         }
 
         // -----------------------------------------------------------------
@@ -343,6 +372,11 @@ namespace SduiPoC.WinForms
                 MessageBox.Show(this, ex2.Message, "Không tải được UI Definition", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return;
             }
+            catch (Exception ex2)
+            {
+                SetStatus("Không tải được UI Definition: " + ex2.Message, true);
+                return;
+            }
 
             _session = session;
             _definition = definition;
@@ -423,7 +457,10 @@ namespace SduiPoC.WinForms
                         button.FlatAppearance.BorderColor = Color.FromArgb(203, 213, 225);
                     }
                     var captured = btnNode;
-                    button.Click += async delegate(object s, EventArgs e) { await OnToolbarActionAsync(captured); };
+                    button.Click += delegate(object s, EventArgs e)
+                    {
+                        RunSafeAsync(delegate { return OnToolbarActionAsync(captured); });
+                    };
                     _toolbarPanel.Controls.Add(button);
                     _toolbarItems.Add(new ToolbarItem { Button = button, Node = btnNode, Action = action });
                 }
@@ -680,7 +717,7 @@ namespace SduiPoC.WinForms
             UpdateToolbarState();
         }
 
-        private async void OnGridColumnHeaderMouseClick(object sender, DataGridViewCellMouseEventArgs e)
+        private void OnGridColumnHeaderMouseClick(object sender, DataGridViewCellMouseEventArgs e)
         {
             if (_offline || _gridDataSource == null) return;
             if (e.ColumnIndex < 0 || e.ColumnIndex >= _columns.Count) return;
@@ -697,10 +734,10 @@ namespace SduiPoC.WinForms
                 _sortDirection = "asc";
             }
             UpdateSortGlyphs();
-            await LoadRowsAsync(1);
+            RunSafeAsync(delegate { return LoadRowsAsync(1); });
         }
 
-        private async void OnGridCellDoubleClick(object sender, DataGridViewCellEventArgs e)
+        private void OnGridCellDoubleClick(object sender, DataGridViewCellEventArgs e)
         {
             if (e.RowIndex < 0) return;
             foreach (var item in _toolbarItems)
@@ -708,7 +745,8 @@ namespace SduiPoC.WinForms
                 if (!item.Button.Visible || !item.Button.Enabled || item.Action == null) continue;
                 if (item.Action.Type == "openForm" && item.Action.Mode == "edit")
                 {
-                    await OnToolbarActionAsync(item.Node);
+                    var captured = item.Node;
+                    RunSafeAsync(delegate { return OnToolbarActionAsync(captured); });
                     return;
                 }
             }
@@ -747,7 +785,7 @@ namespace SduiPoC.WinForms
                 }
                 catch (SduiApiException ex)
                 {
-                    if (ex.StatusCode == 409 && ex.ErrorCode == "UI_VERSION_CONFLICT")
+                    if (IsVersionConflict(ex))
                     {
                         _busy = false;
                         MessageBox.Show(this, "Phiên bản giao diện đã thay đổi. Đang tải lại...", "Phiên bản mới", MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -843,7 +881,7 @@ namespace SduiPoC.WinForms
             }
             catch (SduiApiException ex)
             {
-                if (ex.ErrorCode == "UI_VERSION_CONFLICT")
+                if (IsVersionConflict(ex))
                 {
                     _busy = false;
                     MessageBox.Show(this, "Phiên bản giao diện đã thay đổi. Đang tải lại...", "Phiên bản mới", MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -905,7 +943,7 @@ namespace SduiPoC.WinForms
             }
             catch (SduiApiException ex)
             {
-                if (ex.ErrorCode == "UI_VERSION_CONFLICT")
+                if (IsVersionConflict(ex))
                 {
                     _busy = false;
                     MessageBox.Show(this, "Phiên bản giao diện đã thay đổi. Đang tải lại...", "Phiên bản mới", MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -982,7 +1020,7 @@ namespace SduiPoC.WinForms
                         result.Success = false;
                         result.Message = ex.Message;
                         result.ErrorCode = ex.ErrorCode;
-                        result.CloseDialog = ex.ErrorCode == "UI_VERSION_CONFLICT";
+                        result.CloseDialog = IsVersionConflict(ex);
                         if (ex.FieldErrors != null)
                         {
                             foreach (var fieldError in ex.FieldErrors)

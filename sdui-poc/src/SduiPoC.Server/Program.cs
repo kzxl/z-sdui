@@ -334,7 +334,7 @@ public static class Program
         });
 
         // -----------------------------------------------------------------
-        // 6. Admin/lifecycle API: draft -> preview -> publish -> rollback.
+        // 6. Admin/lifecycle API: draft -> preview -> publish -> rollback/revoke.
         //    Yêu cầu permission ui.publish (demo: admin).
         // -----------------------------------------------------------------
         app.MapGet("/api/ui/admin/pages/{pageId}/versions", (string pageId, HttpContext ctx, UiDefinitionRegistry registry) =>
@@ -471,6 +471,23 @@ public static class Program
                 pageId,
                 activeVersion = result.Version!.Version,
                 status = "published",
+                etag = result.Version.ETag
+            });
+        });
+
+        app.MapPost("/api/ui/admin/pages/{pageId}/versions/{version}/revoke", (string pageId, string version, HttpContext ctx, UiDefinitionRegistry registry) =>
+        {
+            var user = GetUser(ctx);
+            if (user == null) return Unauthorized();
+            if (!CanPublish(user)) return Error(403, "FORBIDDEN", "Cần quyền ui.publish.");
+            var result = registry.Revoke(pageId, version);
+            if (!result.Ok) return MutationError(result);
+            return Results.Ok(new
+            {
+                pageId,
+                version = result.Version!.Version,
+                status = "revoked",
+                revokedAt = result.Version.RevokedAt,
                 etag = result.Version.ETag
             });
         });

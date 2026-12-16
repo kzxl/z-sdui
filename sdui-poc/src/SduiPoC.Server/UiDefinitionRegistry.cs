@@ -8,7 +8,8 @@ namespace SduiPoC.Server;
 public enum DefinitionStatus
 {
     Draft,
-    Published
+    Published,
+    Revoked
 }
 
 public sealed class UiDefinitionVersion
@@ -18,6 +19,7 @@ public sealed class UiDefinitionVersion
     public DefinitionStatus Status { get; set; }
     public string Notes { get; set; } = string.Empty;
     public DateTime? PublishedAt { get; set; }
+    public DateTime? RevokedAt { get; set; }
     public byte[] RawJson { get; init; } = Array.Empty<byte>();
     public UiPageDefinition Definition { get; init; } = new();
     public string ETag { get; init; } = string.Empty;
@@ -73,6 +75,7 @@ public sealed class UiVersionSnapshot
     public string Etag { get; set; } = string.Empty;
     public string Notes { get; set; } = string.Empty;
     public DateTime? PublishedAt { get; set; }
+    public DateTime? RevokedAt { get; set; }
     public List<string> RequiredCapabilities { get; set; } = new();
 }
 
@@ -196,6 +199,8 @@ public sealed class UiDefinitionRegistry
             if (!_pages.TryGetValue(pageId, out var page)) return null;
             if (!page.Versions.TryGetValue(version, out var found)) return null;
             if (found.Status == DefinitionStatus.Draft && !canPreviewDraft) return null;
+            // Version đã thu hồi không còn phục vụ cho bất kỳ client nào (kể cả cache cũ).
+            if (found.Status == DefinitionStatus.Revoked) return null;
             return found;
         }
     }
@@ -211,6 +216,10 @@ public sealed class UiDefinitionRegistry
             if (!page.Versions.TryGetValue(definitionVersion ?? string.Empty, out var found))
             {
                 return new RuntimeVersionResult { StatusCode = 409, ErrorCode = "UI_VERSION_CONFLICT", ErrorMessage = "Phiên bản UI Definition không tồn tại. Vui lòng tải lại trang." };
+            }
+            if (found.Status == DefinitionStatus.Revoked)
+            {
+                return new RuntimeVersionResult { StatusCode = 409, ErrorCode = "UI_VERSION_REVOKED", ErrorMessage = "Phiên bản UI Definition đã bị thu hồi. Vui lòng tải lại trang." };
             }
             if (found.Status == DefinitionStatus.Draft && !canPreviewDraft)
             {
@@ -238,6 +247,10 @@ public sealed class UiDefinitionRegistry
                 if (!page.Versions.TryGetValue(previewVersion, out var preview))
                 {
                     return new NegotiationResult { StatusCode = 404, ErrorCode = "VERSION_NOT_FOUND", ErrorMessage = "Không tìm thấy phiên bản xem trước." };
+                }
+                if (preview.Status == DefinitionStatus.Revoked)
+                {
+                    return new NegotiationResult { StatusCode = 404, ErrorCode = "VERSION_NOT_FOUND", ErrorMessage = "Phiên bản xem trước đã bị thu hồi." };
                 }
                 return new NegotiationResult { Version = preview, Channel = "preview" };
             }
@@ -313,7 +326,7 @@ public sealed class UiDefinitionRegistry
     }
 
     // -----------------------------------------------------------------
-    // Lifecycle: draft -> publish -> active -> rollback
+    // Lifecycle: draft -> publish -> active -> rollback/revoke
     // -----------------------------------------------------------------
     public DefinitionMutationResult CreateDraft(string pageId, UiPageDefinition? def, byte[] rawJson, string? notes)
     {
@@ -397,6 +410,24 @@ public sealed class UiDefinitionRegistry
         }
     }
 
+    public DefinitionMutationResult Revoke(string pageId, string version)
+    {
+        lock (_gate)
+        {
+            if (!_pages.TryGetValue(pageId, out var page))
+                return Fail(404, "PAGE_NOT_FOUND", "Không tìm thấy trang.");
+            if (!page.Versions.TryGetValue(version, out var found))
+                return Fail(404, "VERSION_NOT_FOUND", "Không tìm thấy phiên bản.");
+            if (found.Status != DefinitionStatus.Published)
+                return Fail(409, "VERSION_NOT_PUBLISHED", "Chỉ thu hồi được phiên bản đã publish và chưa thu hồi.");
+            if (string.Equals(page.ActiveVersion, version, StringComparison.Ordinal))
+                return Fail(409, "VERSION_ACTIVE", "Không thể thu hồi phiên bản đang active; hãy rollback trước.");
+            found.Status = DefinitionStatus.Revoked;
+            found.RevokedAt = DateTime.UtcNow;
+            return new DefinitionMutationResult { Ok = true, StatusCode = 200, Version = found };
+        }
+    }
+
     public DefinitionMutationResult DeleteVersion(string pageId, string version)
     {
         lock (_gate)
@@ -405,10 +436,13 @@ public sealed class UiDefinitionRegistry
                 return Fail(404, "PAGE_NOT_FOUND", "Không tìm thấy trang.");
             if (!page.Versions.TryGetValue(version, out var found))
                 return Fail(404, "VERSION_NOT_FOUND", "Không tìm thấy phiên bản.");
+            // Published/Revoked là bất biến (client có thể cache 1 năm); chỉ bản nháp mới xóa được.
+            // Muốn vô hiệu hóa bản đã publish thì dùng revoke (sau khi rollback nếu đang active).
+            if (found.Status != DefinitionStatus.Draft)
+                return Fail(409, "VERSION_IMMUTABLE",
+                    "Chỉ xóa được bản nháp; phiên bản đã publish hoặc thu hồi được giữ bất biến (dùng revoke để thu hồi).");
             if (page.Versions.Count <= 1)
                 return Fail(409, "VERSION_LAST", "Không thể xóa phiên bản cuối cùng của trang.");
-            if (string.Equals(page.ActiveVersion, version, StringComparison.Ordinal))
-                return Fail(409, "VERSION_ACTIVE", "Không thể xóa phiên bản đang active; hãy rollback trước.");
             page.Versions.Remove(version);
             return new DefinitionMutationResult { Ok = true, StatusCode = 200, Version = found };
         }
@@ -440,11 +474,17 @@ public sealed class UiDefinitionRegistry
                     .Select(v => new UiVersionSnapshot
                     {
                         Version = v.Version,
-                        Status = v.Status == DefinitionStatus.Draft ? "draft" : "published",
+                        Status = v.Status switch
+                        {
+                            DefinitionStatus.Draft => "draft",
+                            DefinitionStatus.Published => "published",
+                            _ => "revoked"
+                        },
                         Active = string.Equals(page.ActiveVersion, v.Version, StringComparison.Ordinal),
                         Etag = v.ETag,
                         Notes = v.Notes,
                         PublishedAt = v.PublishedAt,
+                        RevokedAt = v.RevokedAt,
                         RequiredCapabilities = v.Definition.Compatibility?.RequiredCapabilities ?? new List<string>()
                     }).ToList()
             };

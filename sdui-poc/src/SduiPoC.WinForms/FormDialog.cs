@@ -112,7 +112,14 @@ namespace SduiPoC.WinForms
             _saveButton.ForeColor = Color.White;
             _saveButton.FlatAppearance.BorderColor = Color.FromArgb(29, 78, 216);
             _saveButton.UseVisualStyleBackColor = false;
-            _saveButton.Click += async delegate(object s, EventArgs e) { await SaveAsync(); };
+            _saveButton.Click += async delegate(object s, EventArgs e)
+            {
+                try { await SaveAsync(); }
+                catch (Exception ex)
+                {
+                    SetBusy(false, "Lỗi không mong đợi: " + ex.Message, true);
+                }
+            };
 
             _cancelButton = new Button();
             _cancelButton.Text = "Hủy";

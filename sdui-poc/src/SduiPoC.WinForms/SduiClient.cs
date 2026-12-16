@@ -161,11 +161,15 @@ namespace SduiPoC.WinForms
             LastDefinitionFromCache = false;
             var jsonPath = DefinitionJsonPath(session.PageId, session.Version);
             var etagPath = jsonPath + ".etag";
-            var cachedJson = File.Exists(jsonPath) ? File.ReadAllText(jsonPath, Encoding.UTF8) : null;
-            var cachedEtag = File.Exists(etagPath) ? File.ReadAllText(etagPath, Encoding.UTF8).Trim() : null;
+            // Cache lỗi/khoá/không đúng version phải được coi là cache miss,
+            // không được ném IOException/JsonException ra ngoài làm sập luồng UI.
+            var cachedJson = TryReadText(jsonPath);
+            var cachedEtag = TryReadText(etagPath);
+            if (cachedEtag != null) cachedEtag = cachedEtag.Trim();
+            var cachedDef = TryDeserializeCachedDefinition(cachedJson, session);
 
             var headers = new Dictionary<string, string>();
-            if (cachedJson != null && !string.IsNullOrEmpty(cachedEtag) && cachedEtag == session.DefinitionEtag)
+            if (cachedDef != null && !string.IsNullOrEmpty(cachedEtag) && cachedEtag == session.DefinitionEtag)
             {
                 headers["If-None-Match"] = cachedEtag;
             }
@@ -177,18 +181,23 @@ namespace SduiPoC.WinForms
             }
             catch (SduiApiException ex)
             {
-                if (ex.IsNetworkError && cachedJson != null)
+                if (ex.IsNetworkError && cachedDef != null)
                 {
                     LastDefinitionFromCache = true;
-                    return JsonConvert.DeserializeObject<UiPageDefinition>(cachedJson, JsonSettings);
+                    return cachedDef;
                 }
                 throw;
             }
 
-            if (result.StatusCode == 304 && cachedJson != null)
+            if (result.StatusCode == 304)
             {
-                // 304 = cache còn hợp lệ (server vẫn liên lạc được), KHÔNG phải offline.
-                return JsonConvert.DeserializeObject<UiPageDefinition>(cachedJson, JsonSettings);
+                if (cachedDef != null)
+                {
+                    // 304 = cache còn hợp lệ (server vẫn liên lạc được), KHÔNG phải offline.
+                    return cachedDef;
+                }
+                // Server trả 304 nhưng cache đã hỏng: tải lại toàn bộ không kèm If-None-Match.
+                result = await SendAsync(HttpMethod.Get, session.DefinitionUrl, null, new Dictionary<string, string>()).ConfigureAwait(false);
             }
             if (!result.IsSuccess)
             {
@@ -210,18 +219,37 @@ namespace SduiPoC.WinForms
             return definition;
         }
 
-        public UiPageDefinition ReadCachedDefinition(PageSessionResponse session)
+        private static string TryReadText(string path)
         {
             try
             {
-                var path = DefinitionJsonPath(session.PageId, session.Version);
-                if (!File.Exists(path)) return null;
-                return JsonConvert.DeserializeObject<UiPageDefinition>(File.ReadAllText(path, Encoding.UTF8), JsonSettings);
+                return File.Exists(path) ? File.ReadAllText(path, Encoding.UTF8) : null;
+            }
+            catch (IOException) { return null; }
+            catch (UnauthorizedAccessException) { return null; }
+        }
+
+        private static UiPageDefinition TryDeserializeCachedDefinition(string json, PageSessionResponse session)
+        {
+            if (string.IsNullOrEmpty(json) || session == null) return null;
+            try
+            {
+                var definition = JsonConvert.DeserializeObject<UiPageDefinition>(json, JsonSettings);
+                if (definition == null || definition.Layout == null) return null;
+                if (!string.Equals(definition.Id, session.PageId, StringComparison.Ordinal)) return null;
+                if (!string.Equals(definition.Version, session.Version, StringComparison.Ordinal)) return null;
+                return definition;
             }
             catch (Exception)
             {
                 return null;
             }
+        }
+
+        public UiPageDefinition ReadCachedDefinition(PageSessionResponse session)
+        {
+            var json = TryReadText(DefinitionJsonPath(session.PageId, session.Version));
+            return TryDeserializeCachedDefinition(json, session);
         }
 
         // -----------------------------------------------------------------
@@ -269,37 +297,39 @@ namespace SduiPoC.WinForms
         // -----------------------------------------------------------------
         private async Task<HttpResult> SendAsync(HttpMethod method, string path, object body, Dictionary<string, string> extraHeaders)
         {
-            var request = new HttpRequestMessage(method, _baseUrl + path);
-            request.Headers.TryAddWithoutValidation("X-Demo-User", _user);
-            if (extraHeaders != null)
+            using (var request = new HttpRequestMessage(method, _baseUrl + path))
             {
-                foreach (var header in extraHeaders)
+                request.Headers.TryAddWithoutValidation("X-Demo-User", _user);
+                if (extraHeaders != null)
                 {
-                    request.Headers.TryAddWithoutValidation(header.Key, header.Value);
+                    foreach (var header in extraHeaders)
+                    {
+                        request.Headers.TryAddWithoutValidation(header.Key, header.Value);
+                    }
                 }
-            }
-            if (body != null)
-            {
-                var json = JsonConvert.SerializeObject(body, JsonSettings);
-                request.Content = new StringContent(json, Encoding.UTF8, "application/json");
-            }
+                if (body != null)
+                {
+                    var json = JsonConvert.SerializeObject(body, JsonSettings);
+                    request.Content = new StringContent(json, Encoding.UTF8, "application/json");
+                }
 
-            HttpResponseMessage response;
-            try
-            {
-                response = await _http.SendAsync(request).ConfigureAwait(false);
-            }
-            catch (Exception ex)
-            {
-                throw new SduiApiException(0, "NETWORK_ERROR", "Không kết nối được máy chủ: " + ex.Message);
-            }
+                HttpResponseMessage response;
+                try
+                {
+                    response = await _http.SendAsync(request).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    throw new SduiApiException(0, "NETWORK_ERROR", "Không kết nối được máy chủ: " + ex.Message);
+                }
 
-            using (response)
-            {
-                var text = response.Content != null
-                    ? await response.Content.ReadAsStringAsync().ConfigureAwait(false)
-                    : string.Empty;
-                return new HttpResult { StatusCode = (int)response.StatusCode, Body = text };
+                using (response)
+                {
+                    var text = response.Content != null
+                        ? await response.Content.ReadAsStringAsync().ConfigureAwait(false)
+                        : string.Empty;
+                    return new HttpResult { StatusCode = (int)response.StatusCode, Body = text };
+                }
             }
         }
 

@@ -11,7 +11,7 @@ những điểm yếu nếu đưa vào vận hành thật:
 
 | Điểm yếu bản đầu | Rủi ro khi vận hành | Cách tinh chỉnh |
 | --- | --- | --- |
-| Chỉ có một definition cố định trong bộ nhớ | Không có draft/preview/publish/rollback | `UiDefinitionRegistry`: version bất biến + trạng thái Draft/Published + con trỏ active |
+| Chỉ có một definition cố định trong bộ nhớ | Không có draft/preview/publish/rollback/revoke | `UiDefinitionRegistry`: version bất biến + trạng thái Draft/Published/Revoked + con trỏ active |
 | Client lấy bừa phiên bản mới nhất | Client cũ có thể nhận schema không hỗ trợ | Capability negotiation theo runtime/component/capability |
 | Prop đặc thù renderer dễ lẫn vào schema chung | Schema phình to, khó hỗ trợ renderer mới | Semantic props dùng chung + `rendererHints` theo namespace có allowlist |
 | Kiểm tra action thủ công bằng danh sách ID | UI và API có thể lệch field/type/enum/permission | API contract catalog + publish gate trả chẩn đoán theo `code`/`path`/`message` |
@@ -66,7 +66,7 @@ và renderer tương ứng, không phá client khác. Đây là câu trả lời
 
 Manifest được phơi qua `GET /api/ui/registry` để designer/công cụ kiểm tra thay vì đoán.
 
-### 2.3. Vòng đời definition: Draft → Published (immutable) → Active → Rollback
+### 2.3. Vòng đời definition: Draft → Published (immutable) → Active → Rollback → Revoked
 
 `UiDefinitionRegistry.cs` quản lý theo từng `pageId`:
 
@@ -76,9 +76,16 @@ Manifest được phơi qua `GET /api/ui/registry` để designer/công cụ ki�
 - **Published**: publish từ draft (`POST .../versions/{version}/publish`); version được đánh dấu bất biến,
   có `ETag` SHA-256, `Cache-Control: private, max-age=31536000, immutable`; đồng thời trở thành active.
 - **Active**: con trỏ phiên bản stable cho client mới/legacy. Rollback (`POST .../rollback`) chỉ trỏ về
-  version đã published.
-- **Xóa**: chỉ xóa version không phải active và không phải version cuối (`409 VERSION_ACTIVE`,
-  `409 VERSION_LAST`).
+  version đã published và chưa bị thu hồi; rollback chỉ đổi con trỏ active, không vô hiệu hóa bản cũ.
+- **Revoked**: `POST .../versions/{version}/revoke` chuyển một bản Published (không active; nếu đang
+  active phải rollback trước → `409 VERSION_ACTIVE`) sang trạng thái `revoked`. Bản revoked:
+  - không còn được negotiation chọn và không phát hành qua `GET definitions` (404, kể cả preview);
+  - client đang ghim version đó khi query/lookup/action nhận `409 UI_VERSION_REVOKED`; web/WinForms
+    coi đây là tín hiệu reload giống `UI_VERSION_CONFLICT`;
+  - không rollback về được (`422 VERSION_NOT_PUBLISHED`), không publish lại (`409 VERSION_NOT_DRAFT`),
+    không xóa được (`409 VERSION_IMMUTABLE`).
+- **Xóa**: chỉ xóa được bản `draft` (`409 VERSION_IMMUTABLE` với Published/Revoked vì client có thể cache
+  tới 1 năm theo `immutable`); bản cuối cùng của trang không xóa được (`409 VERSION_LAST`).
 - Draft trả `Cache-Control: no-store`, không trả `304`; published trả `304` theo `If-None-Match`.
 
 Trạng thái seed khi khởi động: `1.0.0` Published + active, `1.1.0` Draft (dùng cho test preview/publish).
@@ -152,12 +159,21 @@ Khi sai, server trả `422 DEFINITION_INVALID` với danh sách:
 
 Đây là điểm bịt lỗ hổng "DTO dùng ở UI và Web có thể gãy logic nếu không đồng bộ" đã nêu ở trao đổi trước.
 
-### 2.6. Cache client unchanged, chỉ mở rộng theo version
+### 2.6. Cache client unchanged, chỉ mở rộng theo version + resilience
 
 - Session vẫn `no-store`.
 - Definition published cache theo `(pageId, version, etag)`; gửi `If-None-Match`, nhận `304` khi còn hợp lệ.
 - Web cache trong `localStorage`; WinForms cache file dưới `%LocalAppData%\SduiPoC\cache`.
 - Offline: dùng session + definition đã cache gần nhất, chuyển giao diện sang chỉ đọc.
+- **Chỉ fallback cache khi lỗi mạng** (`status 0` ở web; `IsNetworkError` ở WinForms). HTTP 403/404/500
+  phải hiển thị đúng lỗi thay vì âm thầm dùng definition cũ; WinForms coi cache hỏng JSON, bị khóa đọc
+  (`IOException`) hoặc sai `id/version` là cache miss rồi tải lại từ server (kể cả khi server trả `304`).
+- **Chống race trên web**: mỗi lượt `loadPage`/`loadRows` snapshot `user`/`preview`/`definitionVersion`
+  và có sequence + `AbortController`; response về muộn của lượt cũ bị bỏ qua và không ghi vào cache key
+  của người dùng khác. Đổi người dùng xóa dữ liệu grid cũ trước khi tải phiên mới.
+- **WinForms không crash vì async void**: các handler UI (`Load`, phân trang, toolbar, sort, double-click,
+  nút Lưu) đi qua wrapper bắt exception; `HttpRequestMessage` được dispose; lỗi ngoài `SduiApiException`
+  khi tải definition được báo lên thanh trạng thái.
 - Preview dùng khóa cache riêng để không ghi đè bản stable của người dùng.
 - Lookup nhận `?version=` để lấy đúng ngữ cảnh definition; query/action gửi `definitionVersion` như cũ.
 
@@ -171,6 +187,10 @@ sample 1.1.0 ──POST drafts──▶ Draft 1.1.0 ──publish──▶ Publi
                                   │ preview (ui.preview)     │ rollback 1.0.0
                                   ▼                          ▼
                          channel=preview              Published 1.0.0 (active)
+                                                             │
+                              Published 1.1.0 (non-active) ──revoke──▶ Revoked 1.1.0
+                                                             │            │
+                                                      client ghim ──▶ 409 UI_VERSION_REVOKED
 ```
 
 ```text
@@ -193,15 +213,17 @@ Client profile ──GET session?runtime=..&components=..&capabilities=..──�
 | POST | `/api/ui/runtime/query/{pageId}/{dataSource}` | quyền trang | Phân trang server-side |
 | POST | `/api/ui/runtime/lookup/{pageId}/{dataSource}?version=` | quyền trang | Lookup theo version |
 | POST | `/api/ui/runtime/actions/{pageId}/{actionId}` | permission của action | CRUD/command |
-| GET | `/api/ui/admin/pages/{pageId}/versions` | `ui.publish` | Danh sách version + active |
+| GET | `/api/ui/admin/pages/{pageId}/versions` | `ui.publish` | Danh sách version (draft/published/revoked) + active |
 | POST | `/api/ui/admin/pages/{pageId}/drafts?notes=` | `ui.publish` | Tạo draft (body = JSON definition) |
 | POST | `/api/ui/admin/pages/{pageId}/versions/{version}/publish` | `ui.publish` | Publish + đặt active |
 | POST | `/api/ui/admin/pages/{pageId}/rollback` | `ui.publish` | Body `{ "version": "1.0.0" }` |
-| DELETE | `/api/ui/admin/pages/{pageId}/versions/{version}` | `ui.publish` | Xóa version không active |
+| POST | `/api/ui/admin/pages/{pageId}/versions/{version}/revoke` | `ui.publish` | Thu hồi Published không active → Revoked |
+| DELETE | `/api/ui/admin/pages/{pageId}/versions/{version}` | `ui.publish` | Chỉ xóa bản draft |
 
 Mã lỗi đáng chú ý: `VERSION_EXISTS`, `VERSION_NOT_DRAFT`, `VERSION_NOT_PUBLISHED`,
-`VERSION_ACTIVE`, `VERSION_LAST`, `PREVIEW_FORBIDDEN`, `NO_COMPATIBLE_UI_VERSION`,
-`UI_VERSION_CONFLICT`, `DEFINITION_INVALID` (kèm `issues`).
+`VERSION_ACTIVE`, `VERSION_LAST`, `VERSION_IMMUTABLE`, `PREVIEW_FORBIDDEN`,
+`NO_COMPATIBLE_UI_VERSION`, `UI_VERSION_CONFLICT`, `UI_VERSION_REVOKED`,
+`DEFINITION_INVALID` (kèm `issues`).
 
 ## 5. Ma trận hành vi negotiation (đã kiểm bằng smoke test)
 
@@ -216,6 +238,9 @@ Mã lỗi đáng chú ý: `VERSION_EXISTS`, `VERSION_NOT_DRAFT`, `VERSION_NOT_PU
 | Editor `?preview=1.1.0` | 1.1.0 Draft | `403 PREVIEW_FORBIDDEN` |
 | Editor đọc definition draft | 1.1.0 Draft | `404` |
 | Query `definitionVersion=1.0.0` khi active 1.1.0 | 1.0.0 Published | `200` |
+| Query `definitionVersion=1.1.0` sau khi 1.1.0 bị revoke | 1.1.0 Revoked | `409 UI_VERSION_REVOKED` |
+| Xóa version Published (active hoặc không active) | Published | `409 VERSION_IMMUTABLE` |
+| Revoke version đang active | Active Published | `409 VERSION_ACTIVE` |
 
 ## 6. Cấu trúc mã chính
 
@@ -246,9 +271,10 @@ sdui-poc/
 | --- | --- | --- |
 | Build | `dotnet build SduiPoC.sln` | Thành công, 0 warning, 0 error |
 | JSON Schema | `npx -y ajv-cli@5 validate --spec=draft2020 -s schemas/ui-definition.schema.json -d "samples/*.page.json"` | Cả 1.0.0 và 1.1.0 hợp lệ |
-| Smoke API | `node tests/smoke-test.mjs http://localhost:5080` | **109/109 PASS**, gồm gate 13 issues, regression P0 (pattern policy, constraint contract, defaultSort sortable, property lạ/key trùng), preview, publish, negotiation, fallback, rollback, dọn/khôi phục seed |
-| Desktop net462 | `SduiPoC.CompatCheck.exe http://localhost:5080 tests/compat-report.txt` | **28/28 PASS**, exit code 0, CLR 4.0.30319.42000 |
+| Smoke API | `node tests/smoke-test.mjs http://localhost:5080` | **121/121 PASS**, gồm gate 13 issues, regression P0 (pattern policy, constraint contract, defaultSort sortable, property lạ/key trùng), preview, publish, negotiation, fallback, rollback, bất biến Published/Revoked, revoke + `409 UI_VERSION_REVOKED` cho query/lookup, definition/preview/rollback bị chặn, dọn/khôi phục seed |
+| Desktop net462 | `SduiPoC.CompatCheck.exe http://localhost:5080 tests/compat-report.txt` | **30/30 PASS**, exit code 0, CLR 4.0.30319.42000; gồm cache definition hỏng JSON + bị khóa đọc (`IOException`) là cache miss |
 | Web Renderer (trình duyệt) | Mở `/` và `/?preview=1.1.0` | Stable: `v1.0.0`, 50 dòng, không class striped; Preview (admin): `v1.1.0 • preview`, `grid striped dense`, `grid-wrap sticky-header`, 50 dòng |
+| Web fault injection | Override `fetch` trong browser | Definition HTTP 500 → hiện lỗi `Injected definition 500`, không fallback offline; đổi nhanh `editor` (request bị delay 450 ms) → `viewer` vẫn giữ session viewer, cache viewer không bị ghi đè (userId `viewer`, chỉ `material.read`) |
 
 Số đo PoC lần chạy gần nhất (localhost, in-memory, **không phải benchmark chuẩn**):
 definition 1.0.0 = 7.175 bytes; query 50 dòng = 9.992 bytes / 17,5 ms; query 200 dòng = 39.681 bytes / 10,2 ms;
@@ -256,8 +282,10 @@ WinForms net462 tải trang + 50 dòng khoảng 64–73 ms.
 
 ## 8. Hạn chế có chủ ý & việc cần làm khi lên production
 
-1. **Registry in-memory**: version/draft mất khi restart; production cần lưu DB/bảng `UiDefinition`,
-   `UiDefinitionVersion`, `UiPageActive` + khóa lạc quan khi publish/rollback, audit log người publish.
+1. **Registry in-memory**: version/draft/revoke mất khi restart; production cần lưu DB/bảng `UiDefinition`,
+   `UiDefinitionVersion`, `UiPageActive` + khóa lạc quan khi publish/rollback/revoke, audit log người
+   publish/revoke. Version `revoked` được giữ bất biến (không xóa) để client cache 1 năm không bị tái sử
+   dụng sai; smoke test vì vậy chọn version lifecycle `1.2.x` mới mỗi lần chạy trên cùng server.
 2. **Publish gate chưa chạy trực tiếp JSON Schema validator phía server**: gate đã từ chối property lạ
    (strict deserialize) và key trùng ở raw JSON, nhưng luật schema 2020-12 vẫn chỉ chạy trong CI/designer;
    production nên dùng cùng một JSON Schema validator ở server để tránh hai nguồn luật lệch nhau.
@@ -272,7 +300,7 @@ WinForms net462 tải trang + 50 dòng khoảng 64–73 ms.
    renderer WinForms PoC dùng control chuẩn; adapter DevExpress (`GridControl`, `LookUpEdit`,
    `DXErrorProvider`) là bước triển khai theo báo cáo nền.
 7. **IdempotencyKey chưa dedup**, store in-memory 40.000 dòng, offline chỉ đọc, chưa có admin UI
-   (thao tác draft/publish/rollback qua API/curl hoặc có thể bổ sung màn hình quản trị sau).
+   (thao tác draft/publish/rollback/revoke qua API/curl hoặc có thể bổ sung màn hình quản trị sau).
 8. **Không đo RAM/CPU/startup WebView2**; mọi số thời gian ở trên chỉ để tham khảo khi demo localhost.
 
 ## 9. Kết luận kỹ thuật

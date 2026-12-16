@@ -16,7 +16,7 @@ Mục tiêu của PoC: **một UI Definition JSON duy nhất** (`mds.materials.l
   WinForms thay cho DevExpress vì môi trường build không có assembly DevExpress).
 
 Server ASP.NET Core `net10.0` đóng vai trò BFF + UI Management runtime: negotiate phiên bản theo
-capability client, quản lý draft/published/active/rollback, cache ETag/304, query phân trang 40.000
+capability client, quản lý draft/published/active/rollback/revoke, cache ETag/304, query phân trang 40.000
 bản ghi in-memory, lookup, action CRUD, phân quyền demo, optimistic concurrency và **publish gate**
 chống lệch DTO/API contract. Không có mã C#/JS/SQL/expression nào từ server được thực thi trên client.
 
@@ -28,20 +28,27 @@ chống lệch DTO/API contract. Không có mã C#/JS/SQL/expression nào từ s
 2. **Component Registry** (`ComponentRegistry.cs`): nguồn sự thật cho component, prop, kiểu hint,
    capability, validator, action type, runtime; phơi manifest qua `GET /api/ui/registry`.
 3. **UI Definition Registry** (`UiDefinitionRegistry.cs`): version bất biến; Draft → Published →
-   Active; preview draft cần quyền `ui.preview`; rollback chỉ về bản đã publish; xóa version không
-   active và không phải bản cuối.
+   Active; preview draft cần quyền `ui.preview`; rollback chỉ chuyển con trỏ active về bản Published
+   chưa thu hồi; `revoke` chuyển bản Published không active sang `revoked` để vô hiệu hóa thật
+   (client ghim bản đó nhận `409 UI_VERSION_REVOKED`); chỉ bản nháp mới xóa được
+   (`409 VERSION_IMMUTABLE` với Published/Revoked vì client có thể cache tới 1 năm).
 4. **Capability negotiation**: session nhận `runtime`, `runtimeVersion`, `components` (`name@version`),
    `capabilities`, tùy chọn `preview`. Active tương thích thì trả active; nếu không chọn bản Published
-   mới nhất còn tương thích; không có thì `409 NO_COMPATIBLE_UI_VERSION`. Client cũ (không khai báo
-   runtime) nhận active như trước; client đang render bản Published cũ vẫn query/action được.
+   mới nhất còn tương thích (bỏ qua `revoked`); không có thì `409 NO_COMPATIBLE_UI_VERSION`. Client cũ
+   (không khai báo runtime) nhận active như trước; client đang render bản Published cũ vẫn query/action
+   được cho tới khi bản đó bị `revoke`.
 5. **API contract & DTO drift gate** (`contracts/api-contract.json`, `DefinitionValidator.cs`):
    dataSources/columns/form/action/compatibility được đối chiếu operation, field, kiểu dữ liệu, enum,
    permission, action handler; contract khai báo thêm `required`/`maxLength`/`pattern` và gate đối chiếu
    với validator trên form; `defaultSort` phải là cột `sortable=true`; pattern tuân theo `PatternPolicy`
    (cú pháp dùng chung .NET/JS, giới hạn độ dài/lượng hóa, compile `NonBacktracking`); JSON thô bị từ chối
    property lạ và key trùng. Lỗi trả `422 DEFINITION_INVALID` kèm `issues[{ code, path, message }]`.
-6. **Cache client**: published definition cache theo `(pageId, version, etag)` + `304`; draft
-   `no-store`; offline dùng bản stable đã cache (chỉ đọc); preview cache khóa riêng.
+6. **Cache & resilience client**: published definition cache theo `(pageId, version, etag)` + `304`;
+   draft `no-store`; offline dùng bản stable đã cache (chỉ đọc); preview cache khóa riêng.
+   Web chỉ fallback cache khi lỗi mạng (`status 0`), lỗi HTTP 403/404/500 hiển thị đúng lỗi; mỗi lượt
+   `loadPage`/`loadRows` có snapshot user + sequence + `AbortController` để response cũ về muộn không
+   ghi đè state/cache. WinForms coi cache definition hỏng/bị khóa/không đúng version là cache miss, và
+   mọi handler `async void` đi qua wrapper bắt exception để không làm sập message loop.
 
 ## Cấu trúc repo
 
@@ -104,7 +111,8 @@ npx --yes ajv-cli@5 validate --spec=draft2020 -s schemas/ui-definition.schema.js
 ```
 
 Ghi chú: `smoke-test.mjs` tự đưa registry về trạng thái seed xác định trước khi test (rollback nếu cần,
-xóa `1.1.0` cũ) và dọn sạch record test, cuối cùng khôi phục `1.0.0` published active + `1.1.0` draft.
+xóa các bản nháp test cũ, chọn version lifecycle `1.2.x` chưa dùng vì Published/Revoked bất biến) và dọn
+sạch record test, cuối cùng giữ `1.0.0` published active + `1.1.0` draft.
 
 ## Người dùng demo & quyền
 
@@ -132,7 +140,8 @@ Quản trị vòng đời (cần `ui.publish`):
 - `POST /api/ui/admin/pages/{pageId}/drafts?notes=...` (body là JSON UI Definition)
 - `POST /api/ui/admin/pages/{pageId}/versions/{version}/publish` (body tùy chọn `{ "notes": "..." }`)
 - `POST /api/ui/admin/pages/{pageId}/rollback` (body `{ "version": "1.0.0" }`)
-- `DELETE /api/ui/admin/pages/{pageId}/versions/{version}`
+- `POST /api/ui/admin/pages/{pageId}/versions/{version}/revoke` (Published không active → Revoked)
+- `DELETE /api/ui/admin/pages/{pageId}/versions/{version}` (chỉ bản nháp; Published/Revoked bất biến)
 
 Ví dụ Git Bash (server ở `localhost:5080`):
 
@@ -154,6 +163,10 @@ curl -s -X POST -H "$AUTH" -H "Content-Type: application/json" \
   -d '{"version":"1.0.0"}' \
   "http://localhost:5080/api/ui/admin/pages/$PAGE/rollback"
 
+# Thu hồi version Published không active (client ghim bản này sẽ nhận 409 UI_VERSION_REVOKED)
+curl -s -X POST -H "$AUTH" \
+  "http://localhost:5080/api/ui/admin/pages/$PAGE/versions/1.1.0/revoke"
+
 # Tạo draft mới từ file (ví dụ thử gate với definition sửa đổi)
 curl -s -X POST -H "$AUTH" -H "Content-Type: application/json" \
   --data-binary @samples/material-list-1.1.0.page.json \
@@ -165,7 +178,7 @@ curl -s -X POST -H "$AUTH" -H "Content-Type: application/json" \
 - `dotnet build SduiPoC.sln`: thành công, **0 warning, 0 error**.
 - JSON Schema (`ajv-cli@5`, draft2020): cả `material-list.page.json` và
   `material-list-1.1.0.page.json` hợp lệ.
-- `smoke-test.mjs`: **109/109 PASS** — gồm auth 401, phân quyền 403, phân trang 40.000 dòng,
+- `smoke-test.mjs`: **121/121 PASS** — gồm auth 401, phân quyền 403, phân trang 40.000 dòng,
   clamp `pageSize` 5000→200, ETag/304, CRUD, trùng mã, optimistic concurrency, version conflict,
   preview draft (`channel=preview`, editor bị `403 PREVIEW_FORBIDDEN`, đọc draft `404`),
   publish gate trả 13 issue đủ loại (`COMPONENT_PROP_NOT_ALLOWED`, `UNKNOWN_RENDERER_HINT`,
@@ -176,16 +189,24 @@ curl -s -X POST -H "$AUTH" -H "Content-Type: application/json" \
   `FORM_PATTERN_DRIFT`, `FORM_REQUIRED_DRIFT`, `DEFAULT_SORT_FIELD_NOT_SORTABLE`,
   property lạ root/layout bị từ chối, `DUPLICATE_KEY` cho key trùng, contract manifest phơi
   constraint), publish, capability negotiation
-  (client đủ → `1.1.0`, thiếu `dataGrid@1.1.0` hoặc `grid.rowStyling` → fallback `1.0.0`,
-  runtime lạ → `409 NO_COMPATIBLE_UI_VERSION`, legacy → active), rollback, xóa version và khôi phục seed.
-- `CompatCheck` (net462/C# 6, CLR `4.0.30319.42000`): **28/28 PASS**, exit code 0 — gồm tải UI
-  Definition 1.0.0, grid/toolbar/CRUD/ETag, kiểm tra preview draft 1.1.0 qua `SduiClient`, editor bị
+  (client đủ → active, thiếu `dataGrid@1.1.0` hoặc `grid.rowStyling` → fallback `1.0.0`,
+  runtime lạ → `409 NO_COMPATIBLE_UI_VERSION`, legacy → active), rollback, bất biến
+  Published/Revoked (`409 VERSION_IMMUTABLE`), revoke (`409 VERSION_ACTIVE` nếu đang active;
+  client ghim bản revoke nhận `409 UI_VERSION_REVOKED`, lookup/definition/preview/rollback bị chặn),
+  xóa bản nháp và khôi phục seed.
+- `CompatCheck` (net462/C# 6, CLR `4.0.30319.42000`): **30/30 PASS**, exit code 0 — gồm tải UI
+  Definition 1.0.0, grid/toolbar/CRUD/ETag, cache definition hỏng JSON và cache bị khóa đọc
+  (`IOException`) được coi là cache miss, kiểm tra preview draft 1.1.0 qua `SduiClient`, editor bị
   `403`, và renderer WinForms áp dụng `stripedRows`/`dense` + `rendererHints.winforms`
   (`columnHeadersHeight=38`, `rowHeadersVisible=false`, row height `24`, màu hàng xen kẽ).
 - Web Renderer kiểm tra thực tế trên trình duyệt:
   - `/` (stable): `v1.0.0`, tải 50 dòng, grid không có class `striped`/`dense`/`sticky-header`;
   - `/?preview=1.1.0` (admin): `v1.1.0 • preview`, `table.grid.striped.dense`,
-    `div.grid-wrap.sticky-header`, tải 50 dòng.
+    `div.grid-wrap.sticky-header`, tải 50 dòng;
+  - fault injection: definition trả HTTP 500 → hiển thị lỗi `Injected definition 500`, không
+    fallback cache offline; đổi user `editor`→`viewer` khi request editor bị delay → đổi nhanh
+    sang `viewer` vẫn giữ session viewer, cache viewer không bị ghi đè bởi session editor (chỉ
+    `material.read`, nút Thêm/Sửa/Xóa ẩn).
 
 Số đo PoC (localhost, in-memory — **không phải benchmark production**):
 
@@ -196,7 +217,8 @@ Số đo PoC (localhost, in-memory — **không phải benchmark production**):
 ## Hạn chế PoC
 
 - Registry version nằm in-memory: restart server đưa về seed (`1.0.0` published active, `1.1.0` draft);
-  chưa có DB/audit log publish.
+  chưa có DB/audit log publish/revoke. Version `revoked` được giữ bất biến trong phiên chạy (smoke test
+  chọn version lifecycle `1.2.x` mới mỗi lần chạy để không đụng seed).
 - Publish gate kiểm tra cấu trúc JSON thô (property lạ, key trùng) rồi validate DTO + registry + API
   contract + constraint; chưa chạy trực tiếp file JSON Schema 2020-12 phía server (schema vẫn dùng ở
   CI/designer). Production nên chạy cùng một JSON Schema validator ở server để tránh hai nguồn luật.

@@ -133,6 +133,19 @@ namespace SduiPoC.WinForms
             var def2 = await client.GetDefinitionAsync(session);
             Check(def1 != null && def2 != null && !client.LastDefinitionFromCache, "Definition lần 2 nhận 304 và dùng cache ETag (vẫn online)", "offlineFallback=" + client.LastDefinitionFromCache);
 
+            // ---- H7: cache đĩa hỏng/bị khóa phải là cache miss, không làm sập UI ----
+            var cachePath = Path.Combine(client.CacheDirectory, "definition-mds.materials.list-1.0.0.json");
+            File.WriteAllText(cachePath, "{ not-json", Encoding.UTF8);
+            var defAfterCorrupt = await client.GetDefinitionAsync(session);
+            Check(defAfterCorrupt != null && defAfterCorrupt.Version == "1.0.0" && !client.LastDefinitionFromCache,
+                "Cache definition hỏng (JSON lỗi) được coi là cache miss và tự tải lại từ server");
+            using (var lockStream = new FileStream(cachePath, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                var defWhileLocked = await client.GetDefinitionAsync(session);
+                Check(defWhileLocked != null && defWhileLocked.Version == "1.0.0" && !client.LastDefinitionFromCache,
+                    "Cache definition bị khóa đọc (IOException) không làm sập client, tự tải lại từ server");
+            }
+
             bool conflict = false;
             try
             {
