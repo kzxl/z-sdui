@@ -2,6 +2,14 @@
 // Chạy: node tests/smoke-test.mjs [baseUrl]
 // In kết quả PASS/FAIL và các số đo của PoC (nhãn [ĐO POC]).
 
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const sample110 = JSON.parse(
+  readFileSync(join(__dirname, "..", "samples", "material-list-1.1.0.page.json"), "utf8"));
+
 const baseUrl = (process.argv[2] || "http://localhost:5080").replace(/\/$/, "");
 const PAGE_ID = "mds.materials.list";
 let passed = 0;
@@ -36,6 +44,24 @@ async function call(method, path, user, body, extraHeaders) {
 
 function errorCode(r) {
   return r.data && r.data.error ? r.data.error.code : null;
+}
+
+function findNode(node, type) {
+  if (!node) return null;
+  if (node.type === type) return node;
+  for (const child of node.children || []) {
+    const found = findNode(child, type);
+    if (found) return found;
+  }
+  return null;
+}
+
+function deepClone(value) {
+  return JSON.parse(JSON.stringify(value));
+}
+
+function issueCodes(r) {
+  return (r.data && r.data.error && r.data.error.issues ? r.data.error.issues : []).map(i => i.code);
 }
 
 async function main() {
@@ -232,6 +258,186 @@ async function main() {
     definitionVersion: "1.0.0", page: 1, pageSize: 1, sortField: "code", sortDirection: "asc"
   });
   check(r.data.totalCount === 40000, "Tổng số bản ghi trở lại 40,000 sau khi xóa");
+
+  // 8. Vòng đời UI Definition: draft -> preview -> publish -> rollback,
+  //    capability negotiation và publish gate (DTO/contract/registry/hints).
+  const adminVersionsUrl = "/api/ui/admin/pages/" + PAGE_ID + "/versions";
+  r = await call("GET", adminVersionsUrl, "editor");
+  check(r.status === 403 && errorCode(r) === "FORBIDDEN", "Editor gọi admin versions = 403 FORBIDDEN");
+
+  r = await call("GET", adminVersionsUrl, "admin");
+  check(r.status === 200 && r.data.pageId === PAGE_ID && Array.isArray(r.data.versions), "Admin list versions = 200");
+  check(r.data.activeVersion === "1.0.0", "Active version ban đầu = 1.0.0", "active=" + r.data.activeVersion);
+
+  // Đưa registry về trạng thái seed xác định (idempotent khi chạy lại smoke test).
+  if (r.data.activeVersion !== "1.0.0") {
+    await call("POST", "/api/ui/admin/pages/" + PAGE_ID + "/rollback", "admin", { version: "1.0.0" });
+  }
+  if (r.data.versions.some(v => v.version === "1.1.0")) {
+    const del = await call("DELETE", adminVersionsUrl + "/1.1.0", "admin");
+    check(del.status === 200, "Dọn 1.1.0 cũ trước khi test (idempotent)", "status=" + del.status);
+  }
+
+  async function postDraft(def, user, notes) {
+    const query = notes ? "?notes=" + encodeURIComponent(notes) : "";
+    return call("POST", "/api/ui/admin/pages/" + PAGE_ID + "/drafts" + query, user || "admin", def);
+  }
+
+  // 8a. Publish gate: một draft sai nhiều loại drift phải bị từ chối 422 kèm chẩn đoán.
+  const bad = deepClone(sample110);
+  bad.version = "9.8.0";
+  const badGrid = findNode(bad.layout, "dataGrid");
+  badGrid.title = "DataGrid không được phép có title";
+  badGrid.rendererHints.silverlight = { foo: "1" };
+  badGrid.rendererHints.web.inlineScript = "alert(1)";
+  badGrid.rendererHints.winforms.columnHeadersHeight = "tall";
+  badGrid.columns[3].type = "string";
+  delete badGrid.columns[3].options;
+  bad.compatibility.requiredCapabilities.push("grid.unsafeHtml");
+  bad.actions["material.delete"].operation = "material.list";
+  delete bad.actions["material.submitUpdate"].operation;
+  bad.forms["material.form"].fields.push({ field: "ghostField", label: "Ghost", component: "textField" });
+  bad.layout.children.push({ type: "html", id: "badHtml" });
+
+  r = await postDraft(bad, "editor");
+  check(r.status === 403 && errorCode(r) === "FORBIDDEN", "Editor tạo draft = 403 FORBIDDEN");
+
+  r = await postDraft(bad, "admin");
+  const codes = issueCodes(r);
+  check(r.status === 422 && errorCode(r) === "DEFINITION_INVALID" && Array.isArray(r.data.error.issues) && r.data.error.issues.length >= 9,
+    "Publish gate từ chối draft drift = 422 DEFINITION_INVALID kèm issues", "issues=" + codes.length);
+  check(codes.includes("COMPONENT_PROP_NOT_ALLOWED"), "Gate: prop không nằm trong allowlist component (COMPONENT_PROP_NOT_ALLOWED)");
+  check(codes.includes("UNKNOWN_RENDERER_HINT"), "Gate: rendererHints namespace lạ (UNKNOWN_RENDERER_HINT)");
+  check(codes.includes("UNKNOWN_RENDERER_HINT_KEY"), "Gate: rendererHints key lạ (UNKNOWN_RENDERER_HINT_KEY)");
+  check(codes.includes("INVALID_RENDERER_HINT_VALUE"), "Gate: rendererHints sai kiểu giá trị (INVALID_RENDERER_HINT_VALUE)");
+  check(codes.includes("UNKNOWN_CAPABILITY"), "Gate: capability chưa đăng ký (UNKNOWN_CAPABILITY)");
+  check(codes.includes("GRID_COLUMN_TYPE_MISMATCH"), "Gate: kiểu cột grid lệch API contract (GRID_COLUMN_TYPE_MISMATCH)");
+  check(codes.includes("ACTION_OPERATION_DRIFT"), "Gate: action map sai operation (ACTION_OPERATION_DRIFT)");
+  check(codes.includes("ACTION_OPERATION_REQUIRED"), "Gate: action thiếu operation (ACTION_OPERATION_REQUIRED)");
+  check(codes.includes("FORM_FIELD_NOT_IN_CONTRACT"), "Gate: form field không có trong input contract (FORM_FIELD_NOT_IN_CONTRACT)");
+  check(codes.includes("COMPONENT_NOT_REGISTERED"), "Gate: layout component chưa đăng ký (COMPONENT_NOT_REGISTERED)");
+  check(r.data.error.issues.every(i => typeof i.path === "string" && i.path.startsWith("$") && typeof i.message === "string"),
+    "Gate: mỗi issue có code + JSON path + message");
+
+  r = await call("GET", adminVersionsUrl, "admin");
+  check(!r.data.versions.some(v => v.version === "9.8.0"), "Draft bị từ chối không được lưu vào registry");
+
+  // 8b. Tạo draft hợp lệ 1.1.0 từ sample.
+  r = await postDraft(sample110, "admin", "Smoke lifecycle 1.1.0");
+  check(r.status === 201 && r.data.version === "1.1.0" && r.data.status === "draft", "Admin tạo draft 1.1.0 hợp lệ = 201");
+  r = await postDraft(sample110, "admin");
+  check(r.status === 409 && errorCode(r) === "VERSION_EXISTS", "Tạo trùng version = 409 VERSION_EXISTS (version bất biến)");
+
+  // 8c. Preview draft: chỉ admin (ui.preview), channel=preview, no-store.
+  r = await call("GET", "/api/ui/session/" + PAGE_ID + "?preview=1.1.0", "admin");
+  check(r.status === 200 && r.data.version === "1.1.0" && r.data.channel === "preview", "Admin preview draft 1.1.0 = 200 channel preview");
+  check((r.headers.get("cache-control") || "").includes("no-store"),
+    "Session preview có Cache-Control: no-store", r.headers.get("cache-control"));
+
+  r = await call("GET", "/api/ui/session/" + PAGE_ID + "?preview=1.1.0", "editor");
+  check(r.status === 403 && errorCode(r) === "PREVIEW_FORBIDDEN", "Editor preview draft = 403 PREVIEW_FORBIDDEN");
+
+  r = await call("GET", "/api/ui/definitions/" + PAGE_ID + "/versions/1.1.0", "editor");
+  check(r.status === 404, "Editor đọc definition draft = 404");
+  r = await call("GET", "/api/ui/definitions/" + PAGE_ID + "/versions/1.1.0", "admin");
+  check(r.status === 200 && (r.headers.get("cache-control") || "").includes("no-store"),
+    "Admin đọc definition draft = 200, Cache-Control no-store", r.headers.get("cache-control"));
+
+  r = await call("POST", "/api/ui/runtime/query/" + PAGE_ID + "/materials", "admin", {
+    definitionVersion: "1.1.0", page: 1, pageSize: 2, sortField: "code", sortDirection: "asc"
+  });
+  check(r.status === 200 && r.data.definitionVersion === "1.1.0", "Admin query với draft 1.1.0 (preview) = 200");
+  r = await call("POST", "/api/ui/runtime/query/" + PAGE_ID + "/materials", "editor", {
+    definitionVersion: "1.1.0", page: 1, pageSize: 2, sortField: "code", sortDirection: "asc"
+  });
+  check(r.status === 409 && errorCode(r) === "UI_VERSION_CONFLICT", "Editor query draft chưa publish = 409 UI_VERSION_CONFLICT");
+
+  // 8d. Publish.
+  r = await call("POST", "/api/ui/admin/pages/" + PAGE_ID + "/versions/1.1.0/publish", "editor", {});
+  check(r.status === 403 && errorCode(r) === "FORBIDDEN", "Editor publish = 403 FORBIDDEN");
+  r = await call("POST", "/api/ui/admin/pages/" + PAGE_ID + "/versions/1.1.0/publish", "admin", { notes: "Publish 1.1.0 từ smoke test" });
+  check(r.status === 200 && r.data.version === "1.1.0" && r.data.active === true, "Admin publish 1.1.0 = 200, active");
+  r = await call("POST", "/api/ui/admin/pages/" + PAGE_ID + "/versions/1.1.0/publish", "admin", {});
+  check(r.status === 409 && errorCode(r) === "VERSION_NOT_DRAFT", "Publish lại bản đã publish = 409 VERSION_NOT_DRAFT");
+
+  // 8e. Capability negotiation.
+  const components11 = encodeURIComponent(
+    "page@1.0.0,toolbar@1.0.0,button@1.0.0,dataGrid@1.1.0,form@1.0.0,textField@1.0.0,lookUp@1.0.0,select@1.0.0");
+  const components10 = encodeURIComponent(
+    "page@1.0.0,toolbar@1.0.0,button@1.0.0,dataGrid@1.0.0,form@1.0.0,textField@1.0.0,lookUp@1.0.0,select@1.0.0");
+  const capsFull = encodeURIComponent("grid.paging,grid.sort,grid.rowStyling,form.validation,form.lookup");
+  const capsNoStyling = encodeURIComponent("grid.paging,grid.sort,form.validation,form.lookup");
+  const fullProfile = "runtime=web&runtimeVersion=1.1.0&components=" + components11 + "&capabilities=" + capsFull;
+
+  r = await call("GET", "/api/ui/session/" + PAGE_ID + "?" + fullProfile, "viewer");
+  check(r.status === 200 && r.data.version === "1.1.0" && r.data.channel === "stable", "Client đủ capability nhận active 1.1.0 (stable)");
+
+  r = await call("GET", "/api/ui/session/" + PAGE_ID + "?runtime=web&runtimeVersion=1.1.0&components=" + components10 + "&capabilities=" + capsFull, "viewer");
+  check(r.status === 200 && r.data.version === "1.0.0" && r.data.channel === "stable", "Client chỉ có dataGrid@1.0.0 nhận fallback 1.0.0");
+
+  r = await call("GET", "/api/ui/session/" + PAGE_ID + "?runtime=web&runtimeVersion=1.1.0&components=" + components11 + "&capabilities=" + capsNoStyling, "viewer");
+  check(r.status === 200 && r.data.version === "1.0.0", "Client thiếu capability grid.rowStyling nhận fallback 1.0.0");
+
+  r = await call("GET", "/api/ui/session/" + PAGE_ID + "?runtime=winforms&runtimeVersion=1.1.0&components=" + components11 + "&capabilities=" + capsFull, "viewer");
+  check(r.status === 200 && r.data.version === "1.1.0", "WinForms runtime đủ capability nhận 1.1.0");
+
+  r = await call("GET", "/api/ui/session/" + PAGE_ID + "?runtime=wpf&runtimeVersion=9.0.0&components=" + components11 + "&capabilities=" + capsFull, "viewer");
+  check(r.status === 409 && errorCode(r) === "NO_COMPATIBLE_UI_VERSION", "Runtime không hỗ trợ = 409 NO_COMPATIBLE_UI_VERSION");
+
+  r = await call("GET", "/api/ui/session/" + PAGE_ID, "viewer");
+  check(r.status === 200 && r.data.version === "1.1.0" && r.data.channel === "stable", "Legacy session (không khai báo runtime) nhận active 1.1.0");
+
+  r = await call("POST", "/api/ui/runtime/query/" + PAGE_ID + "/materials", "viewer", {
+    definitionVersion: "1.0.0", page: 1, pageSize: 1, sortField: "code", sortDirection: "asc"
+  });
+  check(r.status === 200 && r.data.definitionVersion === "1.0.0", "Client cũ render 1.0.0 vẫn query được khi active = 1.1.0");
+  r = await call("POST", "/api/ui/runtime/query/" + PAGE_ID + "/materials", "viewer", {
+    definitionVersion: "1.1.0", page: 1, pageSize: 1, sortField: "code", sortDirection: "asc"
+  });
+  check(r.status === 200 && r.data.definitionVersion === "1.1.0", "Query theo 1.1.0 đã publish = 200");
+
+  r = await call("GET", "/api/ui/definitions/" + PAGE_ID + "/versions/1.1.0", "viewer");
+  const published11 = r.data;
+  const publishedGrid = findNode(published11 && published11.layout, "dataGrid");
+  check(r.status === 200 && (r.headers.get("cache-control") || "").includes("immutable"), "Definition 1.1.0 published có Cache-Control immutable");
+  check(publishedGrid && publishedGrid.stripedRows === true && publishedGrid.dense === true &&
+    publishedGrid.rendererHints.web.stickyHeader === "true" &&
+    publishedGrid.rendererHints.winforms.columnHeadersHeight === "38" &&
+    publishedGrid.rendererHints.devexpress.allowGrouping === "false",
+    "Definition 1.1.0 chứa semantic props + rendererHints theo namespace");
+  r = await call("POST", "/api/ui/runtime/lookup/" + PAGE_ID + "/uoms?version=1.1.0", "viewer", {});
+  check(r.status === 200 && r.data.items.length === 5, "Lookup theo version 1.1.0 = 200, 5 items");
+
+  // 8f. Rollback + xóa version + khôi phục trạng thái seed.
+  r = await call("DELETE", adminVersionsUrl + "/1.1.0", "admin");
+  check(r.status === 409 && errorCode(r) === "VERSION_ACTIVE", "Không thể xóa version đang active = 409 VERSION_ACTIVE");
+
+  const draft120 = deepClone(sample110);
+  draft120.version = "1.2.0";
+  r = await postDraft(draft120, "admin", "Draft 1.2.0 kiểm thử rollback");
+  check(r.status === 201, "Tạo draft 1.2.0 cho kiểm thử rollback = 201");
+  r = await call("POST", "/api/ui/admin/pages/" + PAGE_ID + "/rollback", "admin", { version: "1.2.0" });
+  check(r.status === 422 && errorCode(r) === "VERSION_NOT_PUBLISHED", "Rollback về bản draft = 422 VERSION_NOT_PUBLISHED");
+  r = await call("DELETE", adminVersionsUrl + "/1.2.0", "admin");
+  check(r.status === 200, "Xóa draft 1.2.0 = 200");
+
+  r = await call("POST", "/api/ui/admin/pages/" + PAGE_ID + "/rollback", "admin", { version: "1.0.0" });
+  check(r.status === 200 && r.data.activeVersion === "1.0.0", "Rollback về 1.0.0 = 200");
+  r = await call("GET", "/api/ui/session/" + PAGE_ID, "viewer");
+  check(r.status === 200 && r.data.version === "1.0.0", "Sau rollback, legacy session nhận 1.0.0");
+  r = await call("GET", "/api/ui/session/" + PAGE_ID + "?" + fullProfile, "viewer");
+  check(r.status === 200 && r.data.version === "1.0.0", "Sau rollback, client đầy đủ capability cũng nhận active 1.0.0");
+
+  r = await call("DELETE", adminVersionsUrl + "/1.1.0", "admin");
+  check(r.status === 200, "Xóa version 1.1.0 không còn active = 200");
+
+  r = await postDraft(sample110, "admin", "Bản nháp 1.1.0: thêm stripedRows/dense (semantic props) và rendererHints theo namespace.");
+  check(r.status === 201, "Khôi phục draft 1.1.0 seed sau smoke test = 201");
+  r = await call("GET", adminVersionsUrl, "admin");
+  check(r.status === 200 && r.data.activeVersion === "1.0.0" &&
+    r.data.versions.some(v => v.version === "1.1.0" && v.status === "draft") &&
+    r.data.versions.some(v => v.version === "1.0.0" && v.status === "published" && v.active === true),
+    "Trạng thái cuối: 1.0.0 published active + 1.1.0 draft (đúng seed)");
 
   console.log("\n=== SỐ ĐO POC (không phải benchmark chuẩn) ===");
   console.log("Definition size: " + definitionBytes + " bytes");
