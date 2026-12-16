@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Sdui.Contracts;
 
@@ -5,25 +6,14 @@ namespace SduiPoC.Server;
 
 public sealed class DemoUser
 {
-    public string Id { get; init; }
-    public string DisplayName { get; init; }
+    public string Id { get; init; } = string.Empty;
+    public string DisplayName { get; init; } = string.Empty;
     public HashSet<string> Permissions { get; init; } = new(StringComparer.Ordinal);
 }
 
 public static class Program
 {
     private static readonly Regex CodePattern = new("^[A-Za-z0-9_-]+$", RegexOptions.Compiled);
-
-    // Every action in the definition must have a server-side handler. The client
-    // can only reference these IDs; it cannot choose a SQL query or an API URL.
-    private static readonly HashSet<string> ImplementedActionHandlers = new(StringComparer.Ordinal)
-    {
-        "material.create",
-        "material.edit",
-        "material.delete",
-        "material.submitCreate",
-        "material.submitUpdate"
-    };
 
     private static readonly Dictionary<string, DemoUser> DemoUsers = BuildDemoUsers();
 
@@ -33,25 +23,20 @@ public static class Program
 
         builder.Services.ConfigureHttpJsonOptions(options =>
         {
-            options.SerializerOptions.PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase;
+            options.SerializerOptions.PropertyNamingPolicy = JsonNamingPolicy.CamelCase;
             options.SerializerOptions.PropertyNameCaseInsensitive = true;
         });
 
-        builder.Services.AddSingleton<DefinitionCatalog>();
+        builder.Services.AddSingleton<ComponentRegistry>();
+        builder.Services.AddSingleton<ApiContractCatalog>();
+        builder.Services.AddSingleton<UiDefinitionRegistry>();
         builder.Services.AddSingleton<MaterialStore>();
 
         var app = builder.Build();
 
-        // Startup publish gate: fail fast if the definition and the server
-        // implementation have drifted apart.
-        var catalog = app.Services.GetRequiredService<DefinitionCatalog>();
-        foreach (var actionId in catalog.Definition.Actions.Keys)
-        {
-            if (!ImplementedActionHandlers.Contains(actionId))
-            {
-                throw new InvalidOperationException("UI Definition tham chiếu action chưa có handler: " + actionId);
-            }
-        }
+        // Fail fast: publish gate kiểm tra các sample seed ngay khi khởi động
+        // (component registry + capability + API contract + action handler).
+        _ = app.Services.GetRequiredService<UiDefinitionRegistry>();
 
         app.UseDefaultFiles();
         app.UseStaticFiles();
@@ -59,98 +44,130 @@ public static class Program
         app.MapGet("/api/health", () => Results.Ok(new { status = "ok" }));
 
         // -----------------------------------------------------------------
-        // 1. Page session: version selection + effective permissions (user-specific, no-store).
+        // 0. Registry + API contract manifests (designer/client biết
+        //    component, prop, hint, capability và operation hợp lệ).
         // -----------------------------------------------------------------
-        app.MapGet("/api/ui/session/{pageId}", (string pageId, HttpContext ctx, DefinitionCatalog catalog) =>
+        app.MapGet("/api/ui/registry", (HttpContext ctx, ComponentRegistry components) =>
+        {
+            if (GetUser(ctx) == null) return Unauthorized();
+            return Results.Ok(components.ToManifest());
+        });
+
+        app.MapGet("/api/ui/contract", (HttpContext ctx, ApiContractCatalog contract) =>
+        {
+            if (GetUser(ctx) == null) return Unauthorized();
+            return Results.Ok(contract.ToManifest());
+        });
+
+        // -----------------------------------------------------------------
+        // 1. Page session: version negotiation (runtime/components/capabilities)
+        //    + preview draft + effective permissions (no-store).
+        // -----------------------------------------------------------------
+        app.MapGet("/api/ui/session/{pageId}", (string pageId, HttpContext ctx, UiDefinitionRegistry registry) =>
         {
             var user = GetUser(ctx);
             if (user == null) return Unauthorized();
 
-            var def = catalog.Definition;
-            if (!string.Equals(def.Id, pageId, StringComparison.Ordinal))
-                return Results.Json(new { error = new { code = "NOT_FOUND", message = "Không tìm thấy trang." } }, statusCode: 404);
+            var profile = ParseClientProfile(ctx);
+            var previewVersion = ctx.Request.Query["preview"].ToString();
+            var result = registry.Negotiate(pageId, profile, previewVersion, CanPreview(user));
+            if (result.Version == null)
+            {
+                return Error(result.StatusCode, result.ErrorCode ?? "NO_UI_VERSION", result.ErrorMessage ?? "Không thể chọn phiên bản UI.");
+            }
+
+            var version = result.Version;
+            var def = version.Definition;
             if (!user.Permissions.Contains(def.RequiredPermission))
-                return Results.Json(new { error = new { code = "FORBIDDEN", message = "Bạn không có quyền truy cập trang này." } }, statusCode: 403);
+                return Error(403, "FORBIDDEN", "Bạn không có quyền truy cập trang này.");
 
             ctx.Response.Headers.CacheControl = "no-store";
             var session = new PageSessionResponse
             {
                 PageId = def.Id,
-                Version = def.Version,
-                DefinitionEtag = catalog.ETag,
-                DefinitionUrl = $"/api/ui/definitions/{Uri.EscapeDataString(def.Id)}/versions/{Uri.EscapeDataString(def.Version)}",
+                Version = version.Version,
+                DefinitionEtag = version.ETag,
+                DefinitionUrl = "/api/ui/definitions/" + Uri.EscapeDataString(def.Id) + "/versions/" + Uri.EscapeDataString(version.Version),
                 EffectivePermissions = user.Permissions.OrderBy(p => p, StringComparer.Ordinal).ToList(),
                 UserId = user.Id,
-                UserDisplayName = user.DisplayName
+                UserDisplayName = user.DisplayName,
+                Channel = result.Channel
             };
             return Results.Ok(session);
         });
 
         // -----------------------------------------------------------------
         // 2. Immutable, cacheable UI Definition by version (ETag + 304).
+        //    Draft chỉ đọc được với quyền ui.preview (admin/designer).
         // -----------------------------------------------------------------
         app.MapGet("/api/ui/definitions/{pageId}/versions/{version}", (
-            string pageId, string version, HttpContext ctx, DefinitionCatalog catalog) =>
+            string pageId, string version, HttpContext ctx, UiDefinitionRegistry registry) =>
         {
             var user = GetUser(ctx);
             if (user == null) return Unauthorized();
 
-            var def = catalog.Definition;
-            if (!string.Equals(def.Id, pageId, StringComparison.Ordinal) ||
-                !string.Equals(def.Version, version, StringComparison.Ordinal))
-                return Results.Json(new { error = new { code = "NOT_FOUND", message = "Không tìm thấy phiên bản UI Definition." } }, statusCode: 404);
+            var found = registry.GetVersionForFetch(pageId, version, CanPreview(user));
+            if (found == null)
+                return Error(404, "NOT_FOUND", "Không tìm thấy phiên bản UI Definition.");
+            if (!user.Permissions.Contains(found.Definition.RequiredPermission))
+                return Error(403, "FORBIDDEN", "Bạn không có quyền đọc UI Definition này.");
 
-            ctx.Response.Headers.ETag = "\"" + catalog.ETag + "\"";
-            ctx.Response.Headers.CacheControl = "private, max-age=31536000, immutable";
+            ctx.Response.Headers.ETag = "\"" + found.ETag + "\"";
+            ctx.Response.Headers.CacheControl = found.Status == DefinitionStatus.Published
+                ? "private, max-age=31536000, immutable"
+                : "no-store";
 
-            var ifNoneMatch = ctx.Request.Headers.IfNoneMatch.ToString();
-            if (ifNoneMatch.Split(',').Any(tag => string.Equals(tag.Trim().Trim('"'), catalog.ETag, StringComparison.Ordinal)))
+            if (found.Status == DefinitionStatus.Published)
             {
-                return Results.StatusCode(304);
+                var ifNoneMatch = ctx.Request.Headers.IfNoneMatch.ToString();
+                if (ifNoneMatch.Split(',').Any(tag => string.Equals(tag.Trim().Trim('"'), found.ETag, StringComparison.Ordinal)))
+                {
+                    return Results.StatusCode(304);
+                }
             }
 
-            return Results.Bytes(catalog.RawJson, "application/json; charset=utf-8");
+            return Results.Bytes(found.RawJson, "application/json; charset=utf-8");
         });
 
         // -----------------------------------------------------------------
         // 3. Query a data grid (server-side paging, validated sort fields).
+        //    Definition version là version client đang render (client chưa hỗ
+        //    trợ bản mới vẫn có thể gọi bản published cũ).
         // -----------------------------------------------------------------
         app.MapPost("/api/ui/runtime/query/{pageId}/{dataSource}", (
             string pageId, string dataSource, QueryRequest req, HttpContext ctx,
-            DefinitionCatalog catalog, MaterialStore store) =>
+            UiDefinitionRegistry registry, MaterialStore store) =>
         {
             var user = GetUser(ctx);
             if (user == null) return Unauthorized();
 
-            var def = catalog.Definition;
-            if (!string.Equals(def.Id, pageId, StringComparison.Ordinal))
-                return Results.Json(new { error = new { code = "NOT_FOUND", message = "Không tìm thấy trang." } }, statusCode: 404);
-            if (!user.Permissions.Contains(def.RequiredPermission))
-                return Results.Json(new { error = new { code = "FORBIDDEN", message = "Bạn không có quyền đọc dữ liệu." } }, statusCode: 403);
-            if (!string.Equals(req.DefinitionVersion, def.Version, StringComparison.Ordinal))
-                return VersionConflict();
-            if (!def.DataSources.TryGetValue(dataSource, out var ds) || ds.Kind != "query")
-                return Results.Json(new { error = new { code = "DATA_SOURCE_NOT_FOUND", message = "dataSource không hợp lệ." } }, statusCode: 404);
+            var resolved = registry.ResolveForRuntime(pageId, req.DefinitionVersion, CanPreview(user));
+            if (resolved.Version == null) return RuntimeError(resolved);
+            var version = resolved.Version;
+            var def = version.Definition;
 
-            var page = req.Page > 0 ? req.Page : 1;
+            if (!user.Permissions.Contains(def.RequiredPermission))
+                return Error(403, "FORBIDDEN", "Bạn không có quyền đọc dữ liệu.");
+            if (def.DataSources == null || !def.DataSources.TryGetValue(dataSource, out var ds) || ds == null || ds.Kind != "query")
+                return Error(404, "DATA_SOURCE_NOT_FOUND", "dataSource không hợp lệ.");
+
+            var requestedPage = req.Page > 0 ? req.Page : 1;
             var pageSize = req.PageSize > 0 ? req.PageSize : ds.PageSize;
             pageSize = Math.Clamp(pageSize, 1, Math.Max(1, ds.MaxPageSize));
 
+            var defaultSort = ds.DefaultSort?.FirstOrDefault();
             var sortField = string.IsNullOrWhiteSpace(req.SortField)
-                ? (ds.DefaultSort?.FirstOrDefault()?.Field ?? "code")
+                ? (defaultSort?.Field ?? "code")
                 : req.SortField;
             var sortDirection = string.IsNullOrWhiteSpace(req.SortDirection)
-                ? (ds.DefaultSort?.FirstOrDefault()?.Direction ?? "asc")
+                ? (defaultSort?.Direction ?? "asc")
                 : req.SortDirection;
-            if (!catalog.GetSortableFields(dataSource).Contains(sortField))
-                return Results.Json(new { error = new { code = "INVALID_SORT_FIELD", message = "Trường sắp xếp không được phép." } }, statusCode: 400);
+            if (!registry.GetSortableFields(version, dataSource).Contains(sortField))
+                return Error(400, "INVALID_SORT_FIELD", "Trường sắp xếp không được phép.");
             if (sortDirection != "asc" && sortDirection != "desc")
-                return Results.Json(new { error = new { code = "INVALID_SORT_DIRECTION", message = "Hướng sắp xếp phải là asc hoặc desc." } }, statusCode: 400);
+                return Error(400, "INVALID_SORT_DIRECTION", "Hướng sắp xếp phải là asc hoặc desc.");
 
-            // Fetch once; if the requested page is beyond the end (e.g. after a
-            // delete on the last page), clamp to the last page and fetch again.
-            var requestedPage = req.Page > 0 ? req.Page : 1;
-            page = requestedPage;
+            var page = requestedPage;
             var result = store.Query(requestedPage, pageSize, sortField, sortDirection);
             var totalPages = Math.Max(1, (int)Math.Ceiling(result.TotalCount / (double)pageSize));
             if (requestedPage > totalPages)
@@ -161,7 +178,7 @@ public static class Program
 
             return Results.Ok(new QueryResponse
             {
-                DefinitionVersion = def.Version,
+                DefinitionVersion = version.Version,
                 Items = result.Items,
                 Page = page,
                 PageSize = pageSize,
@@ -171,21 +188,35 @@ public static class Program
         });
 
         // -----------------------------------------------------------------
-        // 4. Lookup data source.
+        // 4. Lookup data source (version-aware qua query ?version=).
         // -----------------------------------------------------------------
         app.MapPost("/api/ui/runtime/lookup/{pageId}/{dataSource}", (
-            string pageId, string dataSource, HttpContext ctx, DefinitionCatalog catalog, MaterialStore store) =>
+            string pageId, string dataSource, HttpContext ctx, UiDefinitionRegistry registry, MaterialStore store) =>
         {
             var user = GetUser(ctx);
             if (user == null) return Unauthorized();
 
-            var def = catalog.Definition;
-            if (!string.Equals(def.Id, pageId, StringComparison.Ordinal))
-                return Results.Json(new { error = new { code = "NOT_FOUND", message = "Không tìm thấy trang." } }, statusCode: 404);
+            var versionText = ctx.Request.Query["version"].ToString();
+            UiDefinitionVersion? version;
+            if (string.IsNullOrWhiteSpace(versionText))
+            {
+                var legacy = registry.Negotiate(pageId, ClientProfile.Legacy(), null, false);
+                if (legacy.Version == null)
+                    return Error(legacy.StatusCode, legacy.ErrorCode ?? "NO_UI_VERSION", legacy.ErrorMessage ?? "Không có phiên bản UI.");
+                version = legacy.Version;
+            }
+            else
+            {
+                var resolved = registry.ResolveForRuntime(pageId, versionText, CanPreview(user));
+                if (resolved.Version == null) return RuntimeError(resolved);
+                version = resolved.Version;
+            }
+
+            var def = version.Definition;
             if (!user.Permissions.Contains(def.RequiredPermission))
-                return Results.Json(new { error = new { code = "FORBIDDEN", message = "Bạn không có quyền đọc dữ liệu." } }, statusCode: 403);
-            if (!def.DataSources.TryGetValue(dataSource, out var ds) || ds.Kind != "lookup")
-                return Results.Json(new { error = new { code = "DATA_SOURCE_NOT_FOUND", message = "dataSource không hợp lệ." } }, statusCode: 404);
+                return Error(403, "FORBIDDEN", "Bạn không có quyền đọc dữ liệu.");
+            if (def.DataSources == null || !def.DataSources.TryGetValue(dataSource, out var ds) || ds == null || ds.Kind != "lookup")
+                return Error(404, "DATA_SOURCE_NOT_FOUND", "dataSource không hợp lệ.");
 
             return Results.Ok(new LookupResponse
             {
@@ -199,18 +230,17 @@ public static class Program
         // -----------------------------------------------------------------
         app.MapPost("/api/ui/runtime/actions/{pageId}/{actionId}", (
             string pageId, string actionId, ActionRequest req, HttpContext ctx,
-            DefinitionCatalog catalog, MaterialStore store) =>
+            UiDefinitionRegistry registry, MaterialStore store) =>
         {
             var user = GetUser(ctx);
             if (user == null) return Unauthorized();
 
-            var def = catalog.Definition;
-            if (!string.Equals(def.Id, pageId, StringComparison.Ordinal))
-                return Results.Json(new { error = new { code = "NOT_FOUND", message = "Không tìm thấy trang." } }, statusCode: 404);
-            if (!def.Actions.TryGetValue(actionId, out var action))
-                return Results.Json(new { error = new { code = "ACTION_NOT_FOUND", message = "Action không tồn tại." } }, statusCode: 404);
-            if (!string.Equals(req.DefinitionVersion, def.Version, StringComparison.Ordinal))
-                return VersionConflict();
+            var resolved = registry.ResolveForRuntime(pageId, req.DefinitionVersion, CanPreview(user));
+            if (resolved.Version == null) return RuntimeError(resolved);
+            var def = resolved.Version.Definition;
+
+            if (def.Actions == null || !def.Actions.TryGetValue(actionId, out var action) || action == null)
+                return Error(404, "ACTION_NOT_FOUND", "Action không tồn tại.");
             if (!user.Permissions.Contains(action.Permission))
                 return Fail(403, "FORBIDDEN", "Bạn không có quyền thực hiện thao tác này.");
 
@@ -286,9 +316,140 @@ public static class Program
             }
         });
 
+        // -----------------------------------------------------------------
+        // 6. Admin/lifecycle API: draft -> preview -> publish -> rollback.
+        //    Yêu cầu permission ui.publish (demo: admin).
+        // -----------------------------------------------------------------
+        app.MapGet("/api/ui/admin/pages/{pageId}/versions", (string pageId, HttpContext ctx, UiDefinitionRegistry registry) =>
+        {
+            var user = GetUser(ctx);
+            if (user == null) return Unauthorized();
+            if (!CanPublish(user)) return Error(403, "FORBIDDEN", "Cần quyền ui.publish.");
+            var snapshot = registry.ListVersions(pageId);
+            if (snapshot == null) return Error(404, "PAGE_NOT_FOUND", "Không tìm thấy trang.");
+            return Results.Ok(snapshot);
+        });
+
+        app.MapPost("/api/ui/admin/pages/{pageId}/drafts", async (string pageId, HttpContext ctx, UiDefinitionRegistry registry) =>
+        {
+            var user = GetUser(ctx);
+            if (user == null) return Unauthorized();
+            if (!CanPublish(user)) return Error(403, "FORBIDDEN", "Cần quyền ui.publish.");
+
+            using var ms = new MemoryStream();
+            await ctx.Request.Body.CopyToAsync(ms);
+            var raw = ms.ToArray();
+            if (raw.Length == 0) return Error(400, "EMPTY_BODY", "Body phải là JSON UI Definition.");
+
+            UiPageDefinition? def;
+            try { def = registry.Deserialize(raw); }
+            catch (JsonException ex) { return Error(400, "INVALID_JSON", "Body không phải JSON UI Definition hợp lệ: " + ex.Message); }
+
+            var notes = ctx.Request.Query["notes"].ToString();
+            var result = registry.CreateDraft(pageId, def, raw, notes);
+            if (!result.Ok) return MutationError(result);
+            return Results.Json(new
+            {
+                pageId,
+                version = result.Version!.Version,
+                status = "draft",
+                etag = result.Version.ETag,
+                issues = Array.Empty<object>()
+            }, statusCode: 201);
+        });
+
+        app.MapPost("/api/ui/admin/pages/{pageId}/versions/{version}/publish", async (string pageId, string version, HttpContext ctx, UiDefinitionRegistry registry) =>
+        {
+            var user = GetUser(ctx);
+            if (user == null) return Unauthorized();
+            if (!CanPublish(user)) return Error(403, "FORBIDDEN", "Cần quyền ui.publish.");
+
+            string? notes = null;
+            var body = await new StreamReader(ctx.Request.Body).ReadToEndAsync();
+            if (!string.IsNullOrWhiteSpace(body))
+            {
+                try
+                {
+                    using var doc = JsonDocument.Parse(body);
+                    if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                        doc.RootElement.TryGetProperty("notes", out var notesElement) &&
+                        notesElement.ValueKind == JsonValueKind.String)
+                    {
+                        notes = notesElement.GetString();
+                    }
+                }
+                catch (JsonException)
+                {
+                    return Error(400, "INVALID_JSON", "Body notes không phải JSON hợp lệ.");
+                }
+            }
+
+            var result = registry.Publish(pageId, version, notes);
+            if (!result.Ok) return MutationError(result);
+            return Results.Ok(new
+            {
+                pageId,
+                version = result.Version!.Version,
+                status = "published",
+                active = true,
+                etag = result.Version.ETag,
+                notes = result.Version.Notes,
+                publishedAt = result.Version.PublishedAt
+            });
+        });
+
+        app.MapPost("/api/ui/admin/pages/{pageId}/rollback", async (string pageId, HttpContext ctx, UiDefinitionRegistry registry) =>
+        {
+            var user = GetUser(ctx);
+            if (user == null) return Unauthorized();
+            if (!CanPublish(user)) return Error(403, "FORBIDDEN", "Cần quyền ui.publish.");
+
+            var body = await new StreamReader(ctx.Request.Body).ReadToEndAsync();
+            string? targetVersion = null;
+            try
+            {
+                using var doc = JsonDocument.Parse(body);
+                if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                    doc.RootElement.TryGetProperty("version", out var versionElement) &&
+                    versionElement.ValueKind == JsonValueKind.String)
+                {
+                    targetVersion = versionElement.GetString();
+                }
+            }
+            catch (JsonException)
+            {
+                return Error(400, "INVALID_JSON", "Body rollback phải là JSON { \"version\": \"x.y.z\" }.");
+            }
+            if (string.IsNullOrWhiteSpace(targetVersion))
+                return Error(400, "VERSION_REQUIRED", "Thiếu version cần rollback.");
+
+            var result = registry.Rollback(pageId, targetVersion);
+            if (!result.Ok) return MutationError(result);
+            return Results.Ok(new
+            {
+                pageId,
+                activeVersion = result.Version!.Version,
+                status = "published",
+                etag = result.Version.ETag
+            });
+        });
+
+        app.MapDelete("/api/ui/admin/pages/{pageId}/versions/{version}", (string pageId, string version, HttpContext ctx, UiDefinitionRegistry registry) =>
+        {
+            var user = GetUser(ctx);
+            if (user == null) return Unauthorized();
+            if (!CanPublish(user)) return Error(403, "FORBIDDEN", "Cần quyền ui.publish.");
+            var result = registry.DeleteVersion(pageId, version);
+            if (!result.Ok) return MutationError(result);
+            return Results.Ok(new { pageId, deletedVersion = version });
+        });
+
         app.Run();
     }
 
+    // ---------------------------------------------------------------------
+    // Helpers
+    // ---------------------------------------------------------------------
     private static Dictionary<string, DemoUser> BuildDemoUsers()
     {
         return new Dictionary<string, DemoUser>(StringComparer.OrdinalIgnoreCase)
@@ -299,7 +460,8 @@ public static class Program
                 DisplayName = "Quản trị viên (toàn quyền)",
                 Permissions = new HashSet<string>(StringComparer.Ordinal)
                 {
-                    "material.read", "material.create", "material.edit", "material.delete"
+                    "material.read", "material.create", "material.edit", "material.delete",
+                    "ui.publish", "ui.preview"
                 }
             },
             ["editor"] = new DemoUser
@@ -323,6 +485,44 @@ public static class Program
         };
     }
 
+    private static bool CanPublish(DemoUser user) => user.Permissions.Contains("ui.publish");
+    private static bool CanPreview(DemoUser user) => user.Permissions.Contains("ui.preview");
+
+    private static ClientProfile ParseClientProfile(HttpContext ctx)
+    {
+        var query = ctx.Request.Query;
+        var profile = new ClientProfile
+        {
+            Runtime = query["runtime"].ToString().Trim(),
+            RuntimeVersion = query["runtimeVersion"].ToString().Trim()
+        };
+
+        var components = query["components"].ToString();
+        if (!string.IsNullOrWhiteSpace(components))
+        {
+            foreach (var part in components.Split(',', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var trimmed = part.Trim();
+                var at = trimmed.LastIndexOf('@');
+                if (at > 0 && at < trimmed.Length - 1)
+                {
+                    profile.Components[trimmed.Substring(0, at).Trim()] = trimmed.Substring(at + 1).Trim();
+                }
+            }
+        }
+
+        var capabilities = query["capabilities"].ToString();
+        if (!string.IsNullOrWhiteSpace(capabilities))
+        {
+            foreach (var cap in capabilities.Split(',', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var trimmed = cap.Trim();
+                if (trimmed.Length > 0) profile.Capabilities.Add(trimmed);
+            }
+        }
+        return profile;
+    }
+
     // Demo authentication only: the header is a stand-in for an OAuth 2.0 / OIDC token.
     private static DemoUser? GetUser(HttpContext ctx)
     {
@@ -333,12 +533,34 @@ public static class Program
 
     private static IResult Unauthorized()
     {
-        return Results.Json(new { error = new { code = "UNAUTHORIZED", message = "Thiếu hoặc sai X-Demo-User (chỉ dùng cho PoC)." } }, statusCode: 401);
+        return Error(401, "UNAUTHORIZED", "Thiếu hoặc sai X-Demo-User (chỉ dùng cho PoC).");
     }
 
-    private static IResult VersionConflict()
+    private static IResult Error(int statusCode, string code, string message)
     {
-        return Results.Json(new { error = new { code = "UI_VERSION_CONFLICT", message = "Phiên bản UI Definition đã thay đổi. Vui lòng tải lại trang." } }, statusCode: 409);
+        return Results.Json(new { error = new { code, message } }, statusCode: statusCode);
+    }
+
+    private static IResult RuntimeError(RuntimeVersionResult result)
+    {
+        return Error(result.StatusCode, result.ErrorCode ?? "RUNTIME_ERROR", result.ErrorMessage ?? "Không thể xử lý phiên bản UI.");
+    }
+
+    private static IResult MutationError(DefinitionMutationResult result)
+    {
+        if (result.Issues.Count > 0)
+        {
+            return Results.Json(new
+            {
+                error = new
+                {
+                    code = string.IsNullOrEmpty(result.ErrorCode) ? "DEFINITION_INVALID" : result.ErrorCode,
+                    message = result.ErrorMessage,
+                    issues = result.Issues
+                }
+            }, statusCode: result.StatusCode);
+        }
+        return Error(result.StatusCode, string.IsNullOrEmpty(result.ErrorCode) ? "MUTATION_FAILED" : result.ErrorCode, result.ErrorMessage);
     }
 
     private static IResult NotFoundRecord()

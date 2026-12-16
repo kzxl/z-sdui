@@ -5,4 +5,5 @@ obj/
 *.suo
 node_modules/
 sdui-poc/tests/compat-report.txt
+sdui-poc/tests/*.log
 .commit-msg-tmp.txt

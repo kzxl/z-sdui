@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://erp.example/schemas/ui-definition-1.0.json",
-  "title": "SDUI UI Definition (schema 1.0)",
-  "description": "UI Definition khai báo, không chứa mã C#/JavaScript/SQL/expression. Mọi component, action và validator phải nằm trong allowlist đã đăng ký ở server và runtime.",
+  "$id": "https://erp.example/schemas/ui-definition-1.1.json",
+  "title": "SDUI UI Definition (schema 1.0/1.1)",
+  "description": "UI Definition khai báo, không chứa mã C#/JavaScript/SQL/expression. Mọi component, prop, action, validator, rendererHint và operation đều phải nằm trong allowlist/registry/API contract ở server và runtime.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -19,7 +19,7 @@
     "actions"
   ],
   "properties": {
-    "schemaVersion": { "const": "1.0" },
+    "schemaVersion": { "enum": ["1.0", "1.1"] },
     "id": {
       "type": "string",
       "pattern": "^[a-z][a-z0-9]*(\\.[a-z][a-z0-9-]*)+$",
@@ -49,15 +49,22 @@
         "requiredComponents": {
           "type": "array",
           "minItems": 1,
+          "maxItems": 60,
           "items": {
             "type": "object",
             "additionalProperties": false,
             "required": ["name", "minVersion"],
             "properties": {
-              "name": { "type": "string", "minLength": 1, "maxLength": 60 },
+              "name": { "type": "string", "pattern": "^[a-z][a-zA-Z0-9]*$", "maxLength": 60 },
               "minVersion": { "$ref": "#/$defs/semver" }
             }
           }
+        },
+        "requiredCapabilities": {
+          "type": "array",
+          "maxItems": 60,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/capability" }
         }
       }
     },
@@ -85,6 +92,10 @@
     "permission": {
       "type": "string",
       "pattern": "^[a-z][a-z0-9]*(\\.[a-z][a-z0-9-]*)+$"
+    },
+    "capability": {
+      "type": "string",
+      "pattern": "^[a-z][a-zA-Z0-9]*(\\.[a-zA-Z0-9]+)*$"
     },
     "dataSource": {
       "type": "object",
@@ -192,6 +203,26 @@
         "rowKey": { "type": "string", "minLength": 1, "maxLength": 60 },
         "selectionMode": { "enum": ["none", "single", "multiple"] },
         "requiresSelection": { "type": "boolean" },
+        "stripedRows": {
+          "type": "boolean",
+          "description": "Semantic prop (mọi renderer): hàng xen kẽ màu."
+        },
+        "dense": {
+          "type": "boolean",
+          "description": "Semantic prop (mọi renderer): mật độ hiển thị gọn."
+        },
+        "rendererHints": {
+          "type": "object",
+          "description": "Cấu hình sâu theo namespace renderer (web/winforms/devexpress...). Chỉ key đã đăng ký trong ComponentRegistry mới hợp lệ; renderer bỏ qua namespace của renderer khác.",
+          "maxProperties": 4,
+          "propertyNames": { "pattern": "^[a-z][a-z0-9]*$" },
+          "additionalProperties": {
+            "type": "object",
+            "maxProperties": 20,
+            "propertyNames": { "pattern": "^[a-z][a-zA-Z0-9]*$" },
+            "additionalProperties": { "type": "string", "maxLength": 120 }
+          }
+        },
         "visibleWhen": { "$ref": "#/$defs/predicate" },
         "children": {
           "type": "array",
@@ -231,7 +262,7 @@
       "if": { "properties": { "rule": { "const": "pattern" } } },
       "then": {
         "required": ["value", "message"],
-        "properties": { "value": { "minLength": 1, "maxLength": 300 } }
+        "properties": { "value": { "type": "string", "minLength": 1, "maxLength": 300 } }
       }
     },
     "formField": {
@@ -289,9 +320,14 @@
     "action": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["type", "permission"],
+      "required": ["type", "permission", "operation"],
       "properties": {
         "type": { "enum": ["openForm", "command"] },
+        "operation": {
+          "type": "string",
+          "pattern": "^[a-z][a-zA-Z0-9]*(\\.[a-zA-Z0-9]+)+$",
+          "description": "Operation trong API contract mà action này gọi tới (server đối chiếu permission/input/output)."
+        },
         "form": { "type": "string", "minLength": 1, "maxLength": 80 },
         "mode": { "enum": ["create", "edit"] },
         "loadRecord": { "type": "boolean" },

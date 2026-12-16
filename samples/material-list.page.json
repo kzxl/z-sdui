@@ -1,5 +1,5 @@
 {
-  "schemaVersion": "1.0",
+  "schemaVersion": "1.1",
   "id": "mds.materials.list",
   "version": "1.0.0",
   "module": "MDS",
@@ -11,14 +11,44 @@
       "winforms": "1.0.0"
     },
     "requiredComponents": [
-      { "name": "page", "minVersion": "1.0.0" },
-      { "name": "toolbar", "minVersion": "1.0.0" },
-      { "name": "button", "minVersion": "1.0.0" },
-      { "name": "dataGrid", "minVersion": "1.0.0" },
-      { "name": "form", "minVersion": "1.0.0" },
-      { "name": "textField", "minVersion": "1.0.0" },
-      { "name": "lookUp", "minVersion": "1.0.0" },
-      { "name": "select", "minVersion": "1.0.0" }
+      {
+        "name": "page",
+        "minVersion": "1.0.0"
+      },
+      {
+        "name": "toolbar",
+        "minVersion": "1.0.0"
+      },
+      {
+        "name": "button",
+        "minVersion": "1.0.0"
+      },
+      {
+        "name": "dataGrid",
+        "minVersion": "1.0.0"
+      },
+      {
+        "name": "form",
+        "minVersion": "1.0.0"
+      },
+      {
+        "name": "textField",
+        "minVersion": "1.0.0"
+      },
+      {
+        "name": "lookUp",
+        "minVersion": "1.0.0"
+      },
+      {
+        "name": "select",
+        "minVersion": "1.0.0"
+      }
+    ],
+    "requiredCapabilities": [
+      "grid.paging",
+      "grid.sort",
+      "form.validation",
+      "form.lookup"
     ]
   },
   "dataSources": {
@@ -29,7 +59,10 @@
       "pageSize": 50,
       "maxPageSize": 200,
       "defaultSort": [
-        { "field": "code", "direction": "asc" }
+        {
+          "field": "code",
+          "direction": "asc"
+        }
       ],
       "fields": [
         "id",
@@ -64,7 +97,9 @@
             "label": "Thêm",
             "icon": "plus",
             "action": "material.create",
-            "visibleWhen": { "permission": "material.create" }
+            "visibleWhen": {
+              "permission": "material.create"
+            }
           },
           {
             "type": "button",
@@ -73,7 +108,9 @@
             "icon": "edit",
             "action": "material.edit",
             "requiresSelection": true,
-            "visibleWhen": { "permission": "material.edit" }
+            "visibleWhen": {
+              "permission": "material.edit"
+            }
           },
           {
             "type": "button",
@@ -83,7 +120,9 @@
             "style": "danger",
             "action": "material.delete",
             "requiresSelection": true,
-            "visibleWhen": { "permission": "material.delete" }
+            "visibleWhen": {
+              "permission": "material.delete"
+            }
           }
         ]
       },
@@ -117,8 +156,14 @@
             "label": "Trạng thái",
             "type": "enum",
             "options": [
-              { "value": "Active", "label": "Đang dùng" },
-              { "value": "Inactive", "label": "Ngừng dùng" }
+              {
+                "value": "Active",
+                "label": "Đang dùng"
+              },
+              {
+                "value": "Inactive",
+                "label": "Ngừng dùng"
+              }
             ]
           },
           {
@@ -144,7 +189,10 @@
           "readOnlyOnEdit": true,
           "placeholder": "VD: VT-001",
           "validators": [
-            { "rule": "maxLength", "value": "30" },
+            {
+              "rule": "maxLength",
+              "value": "30"
+            },
             {
               "rule": "pattern",
               "value": "^[A-Za-z0-9_-]+$",
@@ -158,7 +206,10 @@
           "component": "textField",
           "required": true,
           "validators": [
-            { "rule": "maxLength", "value": "200" }
+            {
+              "rule": "maxLength",
+              "value": "200"
+            }
           ]
         },
         {
@@ -176,8 +227,14 @@
           "component": "select",
           "required": true,
           "options": [
-            { "value": "Active", "label": "Đang dùng" },
-            { "value": "Inactive", "label": "Ngừng dùng" }
+            {
+              "value": "Active",
+              "label": "Đang dùng"
+            },
+            {
+              "value": "Inactive",
+              "label": "Ngừng dùng"
+            }
           ]
         }
       ]
@@ -191,7 +248,13 @@
       "permission": "material.create",
       "loadRecord": true,
       "submitAction": "material.submitCreate",
-      "onSuccess": { "closeForm": true, "refresh": ["materialsGrid"] }
+      "onSuccess": {
+        "closeForm": true,
+        "refresh": [
+          "materialsGrid"
+        ]
+      },
+      "operation": "material.create"
     },
     "material.edit": {
       "type": "openForm",
@@ -200,7 +263,13 @@
       "permission": "material.edit",
       "loadRecord": true,
       "submitAction": "material.submitUpdate",
-      "onSuccess": { "closeForm": true, "refresh": ["materialsGrid"] }
+      "onSuccess": {
+        "closeForm": true,
+        "refresh": [
+          "materialsGrid"
+        ]
+      },
+      "operation": "material.get"
     },
     "material.delete": {
       "type": "command",
@@ -209,17 +278,35 @@
         "title": "Xác nhận xóa",
         "message": "Bạn có chắc muốn xóa vật tư này?"
       },
-      "onSuccess": { "closeForm": false, "refresh": ["materialsGrid"] }
+      "onSuccess": {
+        "closeForm": false,
+        "refresh": [
+          "materialsGrid"
+        ]
+      },
+      "operation": "material.delete"
     },
     "material.submitCreate": {
       "type": "command",
       "permission": "material.create",
-      "onSuccess": { "closeForm": true, "refresh": ["materialsGrid"] }
+      "onSuccess": {
+        "closeForm": true,
+        "refresh": [
+          "materialsGrid"
+        ]
+      },
+      "operation": "material.create"
     },
     "material.submitUpdate": {
       "type": "command",
       "permission": "material.edit",
-      "onSuccess": { "closeForm": true, "refresh": ["materialsGrid"] }
+      "onSuccess": {
+        "closeForm": true,
+        "refresh": [
+          "materialsGrid"
+        ]
+      },
+      "operation": "material.update"
     }
   }
 }

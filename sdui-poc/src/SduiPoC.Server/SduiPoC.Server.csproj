@@ -9,5 +9,7 @@
   <ItemGroup>
     <ProjectReference Include="..\Sdui.Contracts\Sdui.Contracts.csproj" />
     <Content Include="..\..\samples\material-list.page.json" Link="samples\material-list.page.json" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\samples\material-list-1.1.0.page.json" Link="samples\material-list-1.1.0.page.json" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\contracts\api-contract.json" Link="contracts\api-contract.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

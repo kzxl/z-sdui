@@ -27,6 +27,7 @@ namespace Sdui.Contracts
     {
         public Dictionary<string, string> MinRuntime { get; set; }
         public List<UiComponentRequirement> RequiredComponents { get; set; }
+        public List<string> RequiredCapabilities { get; set; }
     }
 
     public class UiComponentRequirement
@@ -67,6 +68,13 @@ namespace Sdui.Contracts
         public string RowKey { get; set; }
         public string SelectionMode { get; set; }
         public bool RequiresSelection { get; set; }
+        // Semantic props shared by every renderer (not control-specific property names).
+        public bool StripedRows { get; set; }
+        public bool Dense { get; set; }
+        // Deep, renderer-specific configuration in an isolated namespace
+        // (for example "web", "winforms", "devexpress"). Values are strings in the
+        // PoC transport and are parsed/validated using the component registry.
+        public Dictionary<string, Dictionary<string, string>> RendererHints { get; set; }
         public UiPredicate VisibleWhen { get; set; }
         public List<UiNode> Children { get; set; }
         public List<UiColumn> Columns { get; set; }
@@ -122,6 +130,7 @@ namespace Sdui.Contracts
     public class UiActionDefinition
     {
         public string Type { get; set; }
+        public string Operation { get; set; }
         public string Form { get; set; }
         public string Mode { get; set; }
         public bool LoadRecord { get; set; }
@@ -167,6 +176,8 @@ namespace Sdui.Contracts
         public List<string> EffectivePermissions { get; set; }
         public string UserId { get; set; }
         public string UserDisplayName { get; set; }
+        // "stable" for a published version, "preview" for an explicit preview draft.
+        public string Channel { get; set; }
     }
 
     public class QueryRequest

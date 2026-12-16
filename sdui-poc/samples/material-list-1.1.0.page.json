@@ -1,0 +1,328 @@
+{
+  "schemaVersion": "1.1",
+  "id": "mds.materials.list",
+  "version": "1.1.0",
+  "module": "MDS",
+  "title": "Danh mục vật tư",
+  "requiredPermission": "material.read",
+  "compatibility": {
+    "minRuntime": {
+      "web": "1.0.0",
+      "winforms": "1.0.0"
+    },
+    "requiredComponents": [
+      {
+        "name": "page",
+        "minVersion": "1.0.0"
+      },
+      {
+        "name": "toolbar",
+        "minVersion": "1.0.0"
+      },
+      {
+        "name": "button",
+        "minVersion": "1.0.0"
+      },
+      {
+        "name": "dataGrid",
+        "minVersion": "1.1.0"
+      },
+      {
+        "name": "form",
+        "minVersion": "1.0.0"
+      },
+      {
+        "name": "textField",
+        "minVersion": "1.0.0"
+      },
+      {
+        "name": "lookUp",
+        "minVersion": "1.0.0"
+      },
+      {
+        "name": "select",
+        "minVersion": "1.0.0"
+      }
+    ],
+    "requiredCapabilities": [
+      "grid.paging",
+      "grid.sort",
+      "grid.rowStyling",
+      "form.validation",
+      "form.lookup"
+    ]
+  },
+  "dataSources": {
+    "materials": {
+      "kind": "query",
+      "operation": "material.list",
+      "mode": "serverPaging",
+      "pageSize": 50,
+      "maxPageSize": 200,
+      "defaultSort": [
+        {
+          "field": "code",
+          "direction": "asc"
+        }
+      ],
+      "fields": [
+        "id",
+        "code",
+        "name",
+        "uomId",
+        "uomName",
+        "status",
+        "updatedAt",
+        "rowVersion"
+      ]
+    },
+    "uoms": {
+      "kind": "lookup",
+      "operation": "uom.lookup",
+      "valueField": "id",
+      "textField": "name"
+    }
+  },
+  "layout": {
+    "type": "page",
+    "id": "page",
+    "title": "Danh mục vật tư",
+    "children": [
+      {
+        "type": "toolbar",
+        "id": "toolbar",
+        "children": [
+          {
+            "type": "button",
+            "id": "btnAdd",
+            "label": "Thêm",
+            "icon": "plus",
+            "action": "material.create",
+            "visibleWhen": {
+              "permission": "material.create"
+            }
+          },
+          {
+            "type": "button",
+            "id": "btnEdit",
+            "label": "Sửa",
+            "icon": "edit",
+            "action": "material.edit",
+            "requiresSelection": true,
+            "visibleWhen": {
+              "permission": "material.edit"
+            }
+          },
+          {
+            "type": "button",
+            "id": "btnDelete",
+            "label": "Xóa",
+            "icon": "trash",
+            "style": "danger",
+            "action": "material.delete",
+            "requiresSelection": true,
+            "visibleWhen": {
+              "permission": "material.delete"
+            }
+          }
+        ]
+      },
+      {
+        "type": "dataGrid",
+        "id": "materialsGrid",
+        "dataSource": "materials",
+        "rowKey": "id",
+        "selectionMode": "single",
+        "columns": [
+          {
+            "field": "code",
+            "label": "Mã vật tư",
+            "type": "string",
+            "width": 130,
+            "sortable": true
+          },
+          {
+            "field": "name",
+            "label": "Tên vật tư",
+            "type": "string",
+            "sortable": true
+          },
+          {
+            "field": "uomName",
+            "label": "Đơn vị",
+            "type": "string"
+          },
+          {
+            "field": "status",
+            "label": "Trạng thái",
+            "type": "enum",
+            "options": [
+              {
+                "value": "Active",
+                "label": "Đang dùng"
+              },
+              {
+                "value": "Inactive",
+                "label": "Ngừng dùng"
+              }
+            ]
+          },
+          {
+            "field": "updatedAt",
+            "label": "Cập nhật",
+            "type": "datetime",
+            "format": "dd/MM/yyyy HH:mm"
+          }
+        ],
+        "stripedRows": true,
+        "dense": true,
+        "rendererHints": {
+          "web": {
+            "stickyHeader": "true"
+          },
+          "winforms": {
+            "columnHeadersHeight": "38",
+            "rowHeadersVisible": "false"
+          },
+          "devexpress": {
+            "allowGrouping": "false",
+            "columnAutoWidth": "false"
+          }
+        }
+      }
+    ]
+  },
+  "forms": {
+    "material.form": {
+      "id": "material.form",
+      "title": "Vật tư",
+      "fields": [
+        {
+          "field": "code",
+          "label": "Mã vật tư",
+          "component": "textField",
+          "required": true,
+          "readOnlyOnEdit": true,
+          "placeholder": "VD: VT-001",
+          "validators": [
+            {
+              "rule": "maxLength",
+              "value": "30"
+            },
+            {
+              "rule": "pattern",
+              "value": "^[A-Za-z0-9_-]+$",
+              "message": "Mã chỉ gồm chữ, số, dấu gạch dưới hoặc gạch ngang"
+            }
+          ]
+        },
+        {
+          "field": "name",
+          "label": "Tên vật tư",
+          "component": "textField",
+          "required": true,
+          "validators": [
+            {
+              "rule": "maxLength",
+              "value": "200"
+            }
+          ]
+        },
+        {
+          "field": "uomId",
+          "label": "Đơn vị tính",
+          "component": "lookUp",
+          "required": true,
+          "dataSource": "uoms",
+          "valueField": "id",
+          "textField": "name"
+        },
+        {
+          "field": "status",
+          "label": "Trạng thái",
+          "component": "select",
+          "required": true,
+          "options": [
+            {
+              "value": "Active",
+              "label": "Đang dùng"
+            },
+            {
+              "value": "Inactive",
+              "label": "Ngừng dùng"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "actions": {
+    "material.create": {
+      "type": "openForm",
+      "form": "material.form",
+      "mode": "create",
+      "permission": "material.create",
+      "loadRecord": true,
+      "submitAction": "material.submitCreate",
+      "onSuccess": {
+        "closeForm": true,
+        "refresh": [
+          "materialsGrid"
+        ]
+      },
+      "operation": "material.create"
+    },
+    "material.edit": {
+      "type": "openForm",
+      "form": "material.form",
+      "mode": "edit",
+      "permission": "material.edit",
+      "loadRecord": true,
+      "submitAction": "material.submitUpdate",
+      "onSuccess": {
+        "closeForm": true,
+        "refresh": [
+          "materialsGrid"
+        ]
+      },
+      "operation": "material.get"
+    },
+    "material.delete": {
+      "type": "command",
+      "permission": "material.delete",
+      "confirm": {
+        "title": "Xác nhận xóa",
+        "message": "Bạn có chắc muốn xóa vật tư này?"
+      },
+      "onSuccess": {
+        "closeForm": false,
+        "refresh": [
+          "materialsGrid"
+        ]
+      },
+      "operation": "material.delete"
+    },
+    "material.submitCreate": {
+      "type": "command",
+      "permission": "material.create",
+      "onSuccess": {
+        "closeForm": true,
+        "refresh": [
+          "materialsGrid"
+        ]
+      },
+      "operation": "material.create"
+    },
+    "material.submitUpdate": {
+      "type": "command",
+      "permission": "material.edit",
+      "onSuccess": {
+        "closeForm": true,
+        "refresh": [
+          "materialsGrid"
+        ]
+      },
+      "operation": "material.update"
+    }
+  }
+}

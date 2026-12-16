@@ -1,87 +1,205 @@
-# SDUI PoC — Server-Driven UI cho ERP WinForms/Web
+# SDUI ERP — Server-Driven UI cho ERP WinForms/Web
 
-PoC kèm báo cáo nghiên cứu khả thi tại [`bao-cao-sdui-erp.md`](bao-cao-sdui-erp.md).
+Repo quản lý báo cáo nghiên cứu khả thi và PoC đã tinh chỉnh cho kiến trúc **Server-Driven UI**:
 
-Mục tiêu: chứng minh **một UI Definition JSON duy nhất** (`samples/material-list.page.json` — trang "Danh mục vật tư") được render trên **hai renderer**:
-- **Web Renderer** (vanilla JS trong `wwwroot/`, chạy trên trình duyệt);
-- **Desktop Renderer** WinForms biên dịch cho **.NET Framework 4.6.2 / C# 6** (dùng control chuẩn WinForms thay cho DevExpress vì môi trường không cài assembly DevExpress).
+- Báo cáo nền 14 mục: [`bao-cao-sdui-erp.md`](bao-cao-sdui-erp.md)
+- Quyết định tinh chỉnh demo (vòng đời version, negotiation, registry, API contract gate,
+  rendererHints, kết quả kiểm chứng, hạn chế): [`docs/tinh-chinh-demo.md`](docs/tinh-chinh-demo.md)
+- Schema: [`schemas/ui-definition.schema.json`](schemas/ui-definition.schema.json) (JSON Schema 2020-12)
+- Definition mẫu: [`samples/material-list.page.json`](samples/material-list.page.json) (`1.0.0`, published/active)
+  và [`samples/material-list-1.1.0.page.json`](samples/material-list-1.1.0.page.json) (draft preview)
 
-Server (ASP.NET Core `net10.0`) đóng vai trò BFF + UI Management runtime: session, definition (ETag/304), query phân trang trên 40.000 bản ghi in-memory, lookup, action CRUD, phân quyền theo người dùng demo, kiểm tra version, optimistic concurrency. Không có mã C#/JS nào từ server được thực thi.
+Mục tiêu của PoC: **một UI Definition JSON duy nhất** (`mds.materials.list`) được render trên hai renderer:
 
-## Cấu trúc
+- **Web Renderer** — vanilla JS trong `sdui-poc/src/SduiPoC.Server/wwwroot/`;
+- **Desktop Renderer** — WinForms biên dịch cho **.NET Framework 4.6.2 / C# 6** (dùng control chuẩn
+  WinForms thay cho DevExpress vì môi trường build không có assembly DevExpress).
+
+Server ASP.NET Core `net10.0` đóng vai trò BFF + UI Management runtime: negotiate phiên bản theo
+capability client, quản lý draft/published/active/rollback, cache ETag/304, query phân trang 40.000
+bản ghi in-memory, lookup, action CRUD, phân quyền demo, optimistic concurrency và **publish gate**
+chống lệch DTO/API contract. Không có mã C#/JS/SQL/expression nào từ server được thực thi trên client.
+
+## Kiến trúc tinh chỉnh (tóm tắt)
+
+1. **Schema trung lập renderer**: component/action/validator trong allowlist; semantic props
+   `stripedRows`, `dense` dùng chung mọi renderer; cấu hình sâu đặt trong `rendererHints` theo
+   namespace (`web`, `winforms`, `devexpress`) — mỗi renderer chỉ đọc namespace của mình.
+2. **Component Registry** (`ComponentRegistry.cs`): nguồn sự thật cho component, prop, kiểu hint,
+   capability, validator, action type, runtime; phơi manifest qua `GET /api/ui/registry`.
+3. **UI Definition Registry** (`UiDefinitionRegistry.cs`): version bất biến; Draft → Published →
+   Active; preview draft cần quyền `ui.preview`; rollback chỉ về bản đã publish; xóa version không
+   active và không phải bản cuối.
+4. **Capability negotiation**: session nhận `runtime`, `runtimeVersion`, `components` (`name@version`),
+   `capabilities`, tùy chọn `preview`. Active tương thích thì trả active; nếu không chọn bản Published
+   mới nhất còn tương thích; không có thì `409 NO_COMPATIBLE_UI_VERSION`. Client cũ (không khai báo
+   runtime) nhận active như trước; client đang render bản Published cũ vẫn query/action được.
+5. **API contract & DTO drift gate** (`contracts/api-contract.json`, `DefinitionValidator.cs`):
+   dataSources/columns/form/action/compatibility được đối chiếu operation, field, kiểu dữ liệu, enum,
+   permission, action handler. Lỗi trả `422 DEFINITION_INVALID` kèm `issues[{ code, path, message }]`.
+6. **Cache client**: published definition cache theo `(pageId, version, etag)` + `304`; draft
+   `no-store`; offline dùng bản stable đã cache (chỉ đọc); preview cache khóa riêng.
+
+## Cấu trúc repo
 
 ```text
 .
-├── bao-cao-sdui-erp.md                 Báo cáo nghiên cứu 14 mục (tiếng Việt)
-├── schemas/ui-definition.schema.json   JSON Schema 2020-12 cho UI Definition
-├── samples/material-list.page.json     UI Definition mẫu (mds.materials.list@1.0.0)
+├── README.md
+├── bao-cao-sdui-erp.md                     Báo cáo nghiên cứu 14 mục (bản nền)
+├── docs/tinh-chinh-demo.md                 Tài liệu tinh chỉnh kiến trúc + kiểm chứng
+├── schemas/ui-definition.schema.json       JSON Schema cho UI Definition 1.0/1.1
+├── samples/
+│   ├── material-list.page.json             mds.materials.list@1.0.0
+│   └── material-list-1.1.0.page.json       mds.materials.list@1.1.0 (draft)
 └── sdui-poc/
     ├── SduiPoC.sln
-    ├── samples/material-list.page.json  (bản copy dùng khi chạy server)
+    ├── contracts/api-contract.json         API contract làm nguồn cho publish gate
+    ├── samples/                            bản copy được server copy ra output
     ├── src/
-    │   ├── Sdui.Contracts/              DTO dùng chung (netstandard2.0, C# 6)
-    │   ├── SduiPoC.Server/              Server net10.0 + wwwroot web renderer
-    │   └── SduiPoC.WinForms/            Shell WinForms net462/C# 6
+    │   ├── Sdui.Contracts/                 DTO dùng chung (netstandard2.0, C# 6)
+    │   ├── SduiPoC.Server/                 Server net10.0 + wwwroot web renderer
+    │   └── SduiPoC.WinForms/               Shell WinForms net462/C# 6
     └── tests/
-        ├── SduiPoC.CompatCheck/         Console kiểm chứng tự động trên net462
-        ├── smoke-test.mjs               Smoke test API + web data flow (Node 18+)
-        └── compat-report.txt            Kết quả CompatCheck gần nhất (22/22 PASS)
+        ├── SduiPoC.CompatCheck/            Console self-test trên net462
+        └── smoke-test.mjs                  Smoke test API + lifecycle + gate + negotiation
 ```
 
 ## Yêu cầu môi trường
 
-- .NET SDK 10 hoặc 11 (đã build bằng SDK 11.0.101; server target `net10.0`, WinForms/CompatCheck target `net462` với package `Microsoft.NETFramework.ReferenceAssemblies`).
-- Node.js 18+ (cho `smoke-test.mjs`).
-- Trình duyệt hiện đại (cho Web Renderer).
+- .NET SDK 10+ (server target `net10.0`; WinForms/CompatCheck target `net462` qua package
+  `Microsoft.NETFramework.ReferenceAssemblies`).
+- Node.js 18+ (cho `smoke-test.mjs`) và có thể dùng `npx` cho `ajv-cli`.
+- Trình duyệt hiện đại cho Web Renderer.
 
 ## Chạy & kiểm chứng
 
 ```bash
 cd sdui-poc
 
-# 1. Build
+# 1. Build toàn bộ solution
 dotnet build SduiPoC.sln
 
-# 2. Chạy server (cổng 5080)
+# 2. Chạy server (ví dụ cổng 5080)
 dotnet run --project src/SduiPoC.Server --urls http://localhost:5080
 
-# 3. Web Renderer: mở http://localhost:5080/ (chọn user admin / editor / viewer)
+# 3. Web Renderer
+#    - stable:  http://localhost:5080/                (mặc định admin, chọn được editor/viewer)
+#    - preview: http://localhost:5080/?preview=1.1.0  (chỉ admin có ui.preview)
 
-# 4. Smoke test API + web (cần server đang chạy)
+# 4. Smoke test API + vòng đời + publish gate + negotiation (server phải đang chạy)
 node tests/smoke-test.mjs http://localhost:5080
 
-# 5. Kiểm chứng Desktop Renderer trên .NET Framework 4.6.2 / C# 6
-tests/SduiPoC.CompatCheck/bin/Debug/net462/SduiPoC.CompatCheck.exe http://localhost:5080 tests/compat-report.txt
+# 5. Self-test Desktop net462/C# 6 (chạy sau smoke test để trạng thái seed là 1.0.0 active + 1.1.0 draft)
+./tests/SduiPoC.CompatCheck/bin/Debug/net462/SduiPoC.CompatCheck.exe http://localhost:5080 tests/compat-report.txt
 
-# 6. Chạy shell WinForms tương tác (tham số: baseUrl, demoUser)
-src/SduiPoC.WinForms/bin/Debug/net462/SduiPoC.WinForms.exe http://localhost:5080 editor
+# 6. Mở shell WinForms tương tác: [baseUrl] [demoUser] [previewVersion]
+src/SduiPoC.WinForms/bin/Debug/net462/SduiPoC.WinForms.exe http://localhost:5080 admin
+src/SduiPoC.WinForms/bin/Debug/net462/SduiPoC.WinForms.exe http://localhost:5080 admin 1.1.0
 
-# 7. Validate UI Definition bằng JSON Schema (từ thư mục gốc)
-npx --yes ajv-cli@5 validate -s schemas/ui-definition.schema.json -d samples/material-list.page.json --spec=draft2020 --strict=false
+# 7. Validate cả hai sample bằng JSON Schema (chạy từ thư mục gốc repo)
+npx --yes ajv-cli@5 validate --spec=draft2020 -s schemas/ui-definition.schema.json -d "samples/*.page.json"
 ```
 
-Người dùng demo (header `X-Demo-User`, chỉ dùng cho PoC):
-- `admin`: `material.read`, `material.create`, `material.edit`, `material.delete`
+Ghi chú: `smoke-test.mjs` tự đưa registry về trạng thái seed xác định trước khi test (rollback nếu cần,
+xóa `1.1.0` cũ) và dọn sạch record test, cuối cùng khôi phục `1.0.0` published active + `1.1.0` draft.
+
+## Người dùng demo & quyền
+
+Header `X-Demo-User` chỉ dùng cho PoC:
+
+- `admin`: `material.read`, `material.create`, `material.edit`, `material.delete`, `ui.publish`, `ui.preview`
 - `editor`: `material.read`, `material.create`, `material.edit`
 - `viewer`: `material.read`
 
+## API chính
+
+Runtime/người dùng:
+
+- `GET /api/health`
+- `GET /api/ui/registry`, `GET /api/ui/contract`
+- `GET /api/ui/session/{pageId}?runtime=&runtimeVersion=&components=&capabilities=&preview=`
+- `GET /api/ui/definitions/{pageId}/versions/{version}` (ETag/304; draft cần `ui.preview`)
+- `POST /api/ui/runtime/query/{pageId}/{dataSource}`
+- `POST /api/ui/runtime/lookup/{pageId}/{dataSource}?version=`
+- `POST /api/ui/runtime/actions/{pageId}/{actionId}`
+
+Quản trị vòng đời (cần `ui.publish`):
+
+- `GET /api/ui/admin/pages/{pageId}/versions`
+- `POST /api/ui/admin/pages/{pageId}/drafts?notes=...` (body là JSON UI Definition)
+- `POST /api/ui/admin/pages/{pageId}/versions/{version}/publish` (body tùy chọn `{ "notes": "..." }`)
+- `POST /api/ui/admin/pages/{pageId}/rollback` (body `{ "version": "1.0.0" }`)
+- `DELETE /api/ui/admin/pages/{pageId}/versions/{version}`
+
+Ví dụ Git Bash (server ở `localhost:5080`):
+
+```bash
+PAGE=mds.materials.list
+AUTH="X-Demo-User: admin"
+
+# Liệt kê version
+curl -s -H "$AUTH" "http://localhost:5080/api/ui/admin/pages/$PAGE/versions"
+
+# Publish draft 1.1.0 (seed) và preview
+curl -s -X POST -H "$AUTH" -H "Content-Type: application/json" \
+  -d '{"notes":"Publish 1.1.0"}' \
+  "http://localhost:5080/api/ui/admin/pages/$PAGE/versions/1.1.0/publish"
+curl -s -H "$AUTH" "http://localhost:5080/api/ui/session/$PAGE?preview=1.1.0"
+
+# Rollback về 1.0.0
+curl -s -X POST -H "$AUTH" -H "Content-Type: application/json" \
+  -d '{"version":"1.0.0"}' \
+  "http://localhost:5080/api/ui/admin/pages/$PAGE/rollback"
+
+# Tạo draft mới từ file (ví dụ thử gate với definition sửa đổi)
+curl -s -X POST -H "$AUTH" -H "Content-Type: application/json" \
+  --data-binary @samples/material-list-1.1.0.page.json \
+  "http://localhost:5080/api/ui/admin/pages/$PAGE/drafts?notes=Thu%20draft"
+```
+
 ## Kết quả kiểm chứng đã chạy
 
-- `dotnet build SduiPoC.sln`: thành công, 0 warning, 0 error.
-- `smoke-test.mjs`: **46/46 PASS** (gồm 401/403/404/409/422, phân trang 40.000 dòng, clamp pageSize 5000→200, ETag/304, CRUD, trùng mã, concurrency, version conflict, dọn dữ liệu test về 40.000).
-- `CompatCheck` (net462/C# 6, CLR 4.0.30319.42000): **22/22 PASS**, exit code 0.
-- Web Renderer kiểm tra qua trình duyệt: tải 50 dòng; viewer ẩn cả 3 nút; editor thấy Thêm/Sửa, ẩn Xóa; thêm mới có validate hai phía; trùng mã báo lỗi inline; xóa có xác nhận; pager cập nhật 40.000 → 40.001 → 40.000.
-- JSON Schema: file mẫu hợp lệ; thêm field `"script"` vào node bị từ chối (`additionalProperties`).
+- `dotnet build SduiPoC.sln`: thành công, **0 warning, 0 error**.
+- JSON Schema (`ajv-cli@5`, draft2020): cả `material-list.page.json` và
+  `material-list-1.1.0.page.json` hợp lệ.
+- `smoke-test.mjs`: **97/97 PASS** — gồm auth 401, phân quyền 403, phân trang 40.000 dòng,
+  clamp `pageSize` 5000→200, ETag/304, CRUD, trùng mã, optimistic concurrency, version conflict,
+  preview draft (`channel=preview`, editor bị `403 PREVIEW_FORBIDDEN`, đọc draft `404`),
+  publish gate trả 13 issue đủ loại (`COMPONENT_PROP_NOT_ALLOWED`, `UNKNOWN_RENDERER_HINT`,
+  `UNKNOWN_RENDERER_HINT_KEY`, `INVALID_RENDERER_HINT_VALUE`, `UNKNOWN_CAPABILITY`,
+  `GRID_COLUMN_TYPE_MISMATCH`, `ACTION_OPERATION_DRIFT`, `ACTION_OPERATION_REQUIRED`,
+  `FORM_FIELD_NOT_IN_CONTRACT`, `COMPONENT_NOT_REGISTERED`), publish, capability negotiation
+  (client đủ → `1.1.0`, thiếu `dataGrid@1.1.0` hoặc `grid.rowStyling` → fallback `1.0.0`,
+  runtime lạ → `409 NO_COMPATIBLE_UI_VERSION`, legacy → active), rollback, xóa version và khôi phục seed.
+- `CompatCheck` (net462/C# 6, CLR `4.0.30319.42000`): **28/28 PASS**, exit code 0 — gồm tải UI
+  Definition 1.0.0, grid/toolbar/CRUD/ETag, kiểm tra preview draft 1.1.0 qua `SduiClient`, editor bị
+  `403`, và renderer WinForms áp dụng `stripedRows`/`dense` + `rendererHints.winforms`
+  (`columnHeadersHeight=38`, `rowHeadersVisible=false`, row height `24`, màu hàng xen kẽ).
+- Web Renderer kiểm tra thực tế trên trình duyệt:
+  - `/` (stable): `v1.0.0`, tải 50 dòng, grid không có class `striped`/`dense`/`sticky-header`;
+  - `/?preview=1.1.0` (admin): `v1.1.0 • preview`, `table.grid.striped.dense`,
+    `div.grid-wrap.sticky-header`, tải 50 dòng.
 
-Số đo PoC (client-side, localhost, in-memory — không phải benchmark production):
-- Definition: 6.122 bytes; lần 2 với `If-None-Match`: HTTP 304, 0 byte body.
-- Query 50 dòng: 9.992 bytes / 13,6 ms; 200 dòng: 39.681 bytes / 11,3 ms; 5 dòng lần đầu: 1.087 bytes / 60,1 ms.
-- WinForms net462 tải trang + 50 dòng: khoảng 51–72 ms ở các lần chạy.
+Số đo PoC (localhost, in-memory — **không phải benchmark production**):
+
+- Definition 1.0.0: 7.175 bytes; lần 2 với `If-None-Match`: 304, 0 byte body.
+- Query 50 dòng: 9.992 bytes / ~17,5 ms; 200 dòng: 39.681 bytes / ~10,2 ms; 5 dòng lần đầu ~57 ms.
+- WinForms net462 tải trang + 50 dòng: ~64–73 ms ở các lần chạy.
 
 ## Hạn chế PoC
 
-- Chưa tích hợp DevExpress thật (không có assembly trong môi trường build); ánh xạ DevExpress nằm trong báo cáo (mục 5.2, 11.6).
-- Xác thực demo bằng header; chưa có OAuth 2.0/OIDC + PKCE; chưa có phân quyền theo dữ liệu.
-- Store in-memory 40.000 dòng; chưa có SQL Server, chưa dedup `IdempotencyKey`.
+- Registry version nằm in-memory: restart server đưa về seed (`1.0.0` published active, `1.1.0` draft);
+  chưa có DB/audit log publish.
+- Publish gate kiểm tra DTO sau khi deserialize + registry + API contract; chưa chạy raw JSON Schema
+  phía server (JSON Schema đã chạy ở CI/designer). Production nên validate schema trước khi deserialize
+  hoặc từ chối property lạ.
+- `contracts/api-contract.json` là nguồn thay thế; production nên sinh từ OpenAPI/typed DTO.
+- Hồ sơ runtime của client đang khai báo trong code renderer; production nên lấy từ manifest/version build.
+- Chưa tích hợp DevExpress thật (không có assembly trong môi trường build); `rendererHints.devexpress`
+  đã được allowlist/gate bảo vệ nhưng renderer dùng control chuẩn WinForms. Ánh xạ DevExpress nằm trong
+  báo cáo nền (mục 5.2, 11.6).
+- Xác thực demo bằng header; chưa có OAuth 2.0/OIDC + PKCE, chưa phân quyền theo dữ liệu.
+- Store in-memory 40.000 dòng; chưa có SQL Server; chưa dedup `IdempotencyKey`.
 - Web renderer dùng vanilla JS để chứng minh schema (production đề xuất React + Ant Design).
-- Chưa có benchmark RAM/CPU/startup WebView2; chưa có publish/rollback admin UI; offline chỉ đọc.
+- Chưa có admin UI cho draft/publish/rollback; thao tác qua API. Offline chỉ đọc.
+- Chưa benchmark RAM/CPU/startup WebView2.

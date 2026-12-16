@@ -1,0 +1,100 @@
+{
+  "contractVersion": "1.0",
+  "description": "API/field/operation catalog - single source of truth for the publish gate. Trong hệ thống thật file này được sinh tự động từ DTO/OpenAPI/domain metadata; trong PoC nó là nguồn kiểm tra chéo giữa UI Definition và API để chống DTO drift.",
+  "permissions": [
+    "material.read",
+    "material.create",
+    "material.edit",
+    "material.delete",
+    "ui.publish",
+    "ui.preview"
+  ],
+  "operations": {
+    "material.list": {
+      "kind": "query",
+      "permission": "material.read",
+      "output": {
+        "id": { "type": "string" },
+        "code": { "type": "string" },
+        "name": { "type": "string" },
+        "uomId": { "type": "string" },
+        "uomName": { "type": "string" },
+        "status": { "type": "enum", "enumValues": ["Active", "Inactive"] },
+        "updatedAt": { "type": "datetime" },
+        "rowVersion": { "type": "string" }
+      }
+    },
+    "uom.lookup": {
+      "kind": "lookup",
+      "permission": "material.read",
+      "output": {
+        "id": { "type": "string" },
+        "name": { "type": "string" }
+      }
+    },
+    "material.get": {
+      "kind": "command",
+      "permission": "material.edit",
+      "input": {},
+      "output": {
+        "id": { "type": "string" },
+        "code": { "type": "string" },
+        "name": { "type": "string" },
+        "uomId": { "type": "string" },
+        "uomName": { "type": "string" },
+        "status": { "type": "enum", "enumValues": ["Active", "Inactive"] },
+        "updatedAt": { "type": "datetime" },
+        "rowVersion": { "type": "string" }
+      }
+    },
+    "material.create": {
+      "kind": "command",
+      "permission": "material.create",
+      "input": {
+        "code": { "type": "string" },
+        "name": { "type": "string" },
+        "uomId": { "type": "string" },
+        "status": { "type": "enum", "enumValues": ["Active", "Inactive"] }
+      },
+      "output": {
+        "id": { "type": "string" },
+        "code": { "type": "string" },
+        "name": { "type": "string" },
+        "uomId": { "type": "string" },
+        "uomName": { "type": "string" },
+        "status": { "type": "enum", "enumValues": ["Active", "Inactive"] },
+        "updatedAt": { "type": "datetime" },
+        "rowVersion": { "type": "string" }
+      }
+    },
+    "material.update": {
+      "kind": "command",
+      "permission": "material.edit",
+      "input": {
+        "code": { "type": "string" },
+        "name": { "type": "string" },
+        "uomId": { "type": "string" },
+        "status": { "type": "enum", "enumValues": ["Active", "Inactive"] }
+      },
+      "output": {
+        "id": { "type": "string" },
+        "code": { "type": "string" },
+        "name": { "type": "string" },
+        "uomId": { "type": "string" },
+        "uomName": { "type": "string" },
+        "status": { "type": "enum", "enumValues": ["Active", "Inactive"] },
+        "updatedAt": { "type": "datetime" },
+        "rowVersion": { "type": "string" }
+      }
+    },
+    "material.delete": {
+      "kind": "command",
+      "permission": "material.delete",
+      "input": {
+        "id": { "type": "string" },
+        "rowVersion": { "type": "string" }
+      },
+      "output": {}
+    }
+  }
+}
