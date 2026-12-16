@@ -119,9 +119,10 @@ table.grid th {
   background: #f8fafc;
   font-weight: 600;
   user-select: none;
-  position: sticky;
-  top: 0;
 }
+.grid-wrap.sticky-header table.grid th { position: sticky; top: 0; z-index: 1; }
+table.grid.striped tbody tr:nth-child(even) { background: #f7f9fc; }
+table.grid.dense th, table.grid.dense td { padding: 4px 8px; font-size: 13px; }
 table.grid th.sortable { cursor: pointer; }
 table.grid th.sortable:hover { background: var(--primary-soft); }
 table.grid tbody tr { cursor: pointer; }

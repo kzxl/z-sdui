@@ -8,6 +8,18 @@
   var PAGE_ID = "mds.materials.list";
   var NS = "sdui-poc.v1";
 
+  // Hồ sơ runtime của renderer này: server dùng để chọn phiên bản UI Definition
+  // tương thích (capability negotiation). Component không khai báo = không hỗ trợ.
+  var CLIENT_PROFILE = {
+    runtime: "web",
+    runtimeVersion: "1.1.0",
+    components: [
+      "page@1.0.0", "toolbar@1.0.0", "button@1.0.0", "dataGrid@1.1.0",
+      "form@1.0.0", "textField@1.0.0", "lookUp@1.0.0", "select@1.0.0"
+    ],
+    capabilities: ["grid.paging", "grid.sort", "grid.rowStyling", "form.validation", "form.lookup"]
+  };
+
   var state = {
     user: "admin",
     session: null,
@@ -62,7 +74,8 @@
     var node = $("definitionInfo");
     if (!node || !state.session) return;
     var tag = state.session.definitionEtag || "";
-    node.textContent = "v" + state.session.version + " \u2022 " + tag.substring(0, 18) + "\u2026";
+    var channel = state.session.channel === "preview" ? " \u2022 preview" : "";
+    node.textContent = "v" + state.session.version + " \u2022 " + tag.substring(0, 18) + "\u2026" + channel;
   }
 
   // -------------------------------------------------------------------------
@@ -79,8 +92,16 @@
     try { window.localStorage.setItem(key, JSON.stringify(value)); } catch (e) { /* quota / private mode */ }
   }
 
+  function previewParam() {
+    try { return new URLSearchParams(window.location.search).get("preview") || ""; }
+    catch (e) { return ""; }
+  }
+
   function definitionCacheKey(version) { return NS + ".definition." + PAGE_ID + "." + version; }
-  function sessionCacheKey() { return NS + ".session." + PAGE_ID + "." + state.user; }
+  function sessionCacheKey() {
+    var preview = previewParam();
+    return NS + ".session." + PAGE_ID + "." + state.user + (preview ? ".preview." + preview : "");
+  }
 
   // -------------------------------------------------------------------------
   // HTTP
@@ -125,7 +146,16 @@
   // Luồng tải trang: session -> definition (ETag/304, fallback cache offline)
   // -------------------------------------------------------------------------
   async function fetchSession() {
-    var r = await rawRequest("/api/ui/session/" + encodeURIComponent(PAGE_ID), { method: "GET" });
+    var params = new URLSearchParams();
+    params.set("runtime", CLIENT_PROFILE.runtime);
+    params.set("runtimeVersion", CLIENT_PROFILE.runtimeVersion);
+    params.set("components", CLIENT_PROFILE.components.join(","));
+    params.set("capabilities", CLIENT_PROFILE.capabilities.join(","));
+    var preview = previewParam();
+    if (preview) params.set("preview", preview);
+    var r = await rawRequest(
+      "/api/ui/session/" + encodeURIComponent(PAGE_ID) + "?" + params.toString(),
+      { method: "GET" });
     if (!r.ok) throw new ApiError(errorMessage(r), r.status);
     return r.data;
   }
@@ -285,8 +315,15 @@
     state.sortField = defaultSort ? defaultSort.field : null;
     state.sortDirection = defaultSort && defaultSort.direction ? defaultSort.direction : "asc";
 
-    var gridWrap = el("div", "grid-wrap");
-    var table = el("table", "grid");
+    // Grid: đọc semantic props (mọi renderer hiểu) + rendererHints namespace "web".
+    var gridHints = hintsFor(gridNode, "web");
+    var gridWrapClass = "grid-wrap";
+    if (hintBool(gridHints, "stickyHeader", false)) gridWrapClass += " sticky-header";
+    var gridWrap = el("div", gridWrapClass);
+    var tableClass = "grid";
+    if (gridNode && gridNode.stripedRows) tableClass += " striped";
+    if (gridNode && gridNode.dense) tableClass += " dense";
+    var table = el("table", tableClass);
     var thead = el("thead");
     var headRow = el("tr");
     (gridNode && gridNode.columns ? gridNode.columns : []).forEach(function (col) {
@@ -366,6 +403,18 @@
     state.pager.indicator.textContent = "Trang " + state.page + " / " + state.totalPages;
     state.pager.prev.disabled = state.offline || state.page <= 1;
     state.pager.next.disabled = state.offline || state.page >= state.totalPages;
+  }
+
+  // Renderer chỉ đọc namespace của chính nó; namespace renderer khác bị bỏ qua.
+  function hintsFor(node, renderer) {
+    if (!node || !node.rendererHints) return {};
+    var ns = node.rendererHints[renderer];
+    return (ns && typeof ns === "object") ? ns : {};
+  }
+
+  function hintBool(hints, key, fallback) {
+    if (!Object.prototype.hasOwnProperty.call(hints, key)) return fallback;
+    return hints[key] === "true" || hints[key] === "1";
   }
 
   function pad2(n) { return (n < 10 ? "0" : "") + n; }
@@ -627,7 +676,8 @@
     for (var i = 0; i < fields.length; i++) {
       var f = fields[i];
       if (f.component === "lookUp" && f.dataSource && !state.lookups[f.dataSource]) {
-        var url = "/api/ui/runtime/lookup/" + encodeURIComponent(PAGE_ID) + "/" + encodeURIComponent(f.dataSource);
+        var url = "/api/ui/runtime/lookup/" + encodeURIComponent(PAGE_ID) + "/" + encodeURIComponent(f.dataSource) +
+          "?version=" + encodeURIComponent(state.session.version);
         var r = await rawRequest(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: {} });
         if (!r.ok) throw new ApiError(errorMessage(r), r.status);
         state.lookups[f.dataSource] = (r.data && r.data.items) ? r.data.items : [];

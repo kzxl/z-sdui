@@ -43,16 +43,36 @@ namespace SduiPoC.WinForms
         private readonly string _baseUrl;
         private readonly string _user;
         private readonly string _cacheDir;
+        private readonly List<string> _components;
+        private readonly List<string> _capabilities;
 
         public string BaseUrl { get { return _baseUrl; } }
         public string User { get { return _user; } }
         public string CacheDirectory { get { return _cacheDir; } }
         public bool LastDefinitionFromCache { get; private set; }
 
+        // Hồ sơ runtime của renderer này (gửi kèm session để server chọn
+        // phiên bản UI Definition tương thích - capability negotiation).
+        public string Runtime { get; private set; }
+        public string RuntimeVersion { get; private set; }
+        // Chỉ dùng khi xem trước bản nháp (server yêu cầu quyền ui.preview).
+        public string PreviewVersion { get; set; }
+
         public SduiClient(string baseUrl, string user)
         {
             _baseUrl = (string.IsNullOrEmpty(baseUrl) ? "http://localhost:5080" : baseUrl).TrimEnd('/');
             _user = string.IsNullOrEmpty(user) ? "admin" : user;
+            Runtime = "winforms";
+            RuntimeVersion = "1.1.0";
+            _components = new List<string>
+            {
+                "page@1.0.0", "toolbar@1.0.0", "button@1.0.0", "dataGrid@1.1.0",
+                "form@1.0.0", "textField@1.0.0", "lookUp@1.0.0", "select@1.0.0"
+            };
+            _capabilities = new List<string>
+            {
+                "grid.paging", "grid.sort", "grid.rowStyling", "form.validation", "form.lookup"
+            };
             _http = new HttpClient();
             _http.Timeout = TimeSpan.FromSeconds(30);
             _cacheDir = Path.Combine(
@@ -83,12 +103,29 @@ namespace SduiPoC.WinForms
         // -----------------------------------------------------------------
         public async Task<PageSessionResponse> GetSessionAsync(string pageId)
         {
-            var result = await SendAsync(HttpMethod.Get, "/api/ui/session/" + Uri.EscapeDataString(pageId), null, null).ConfigureAwait(false);
+            var query = new StringBuilder();
+            AppendQuery(query, "runtime", Runtime);
+            AppendQuery(query, "runtimeVersion", RuntimeVersion);
+            AppendQuery(query, "components", string.Join(",", _components.ToArray()));
+            AppendQuery(query, "capabilities", string.Join(",", _capabilities.ToArray()));
+            if (!string.IsNullOrEmpty(PreviewVersion))
+            {
+                AppendQuery(query, "preview", PreviewVersion);
+            }
+            var path = "/api/ui/session/" + Uri.EscapeDataString(pageId) +
+                (query.Length > 0 ? "?" + query : string.Empty);
+            var result = await SendAsync(HttpMethod.Get, path, null, null).ConfigureAwait(false);
             if (result.IsSuccess)
             {
                 return JsonConvert.DeserializeObject<PageSessionResponse>(result.Body, JsonSettings);
             }
             throw BuildException(result);
+        }
+
+        private static void AppendQuery(StringBuilder builder, string key, string value)
+        {
+            if (builder.Length > 0) builder.Append('&');
+            builder.Append(Uri.EscapeDataString(key)).Append('=').Append(Uri.EscapeDataString(value ?? string.Empty));
         }
 
         public void SaveSessionCache(PageSessionResponse session)
@@ -201,9 +238,13 @@ namespace SduiPoC.WinForms
             throw BuildException(result);
         }
 
-        public async Task<LookupResponse> LookupAsync(string pageId, string dataSource)
+        public async Task<LookupResponse> LookupAsync(string pageId, string dataSource, string definitionVersion = null)
         {
             var path = "/api/ui/runtime/lookup/" + Uri.EscapeDataString(pageId) + "/" + Uri.EscapeDataString(dataSource);
+            if (!string.IsNullOrEmpty(definitionVersion))
+            {
+                path += "?version=" + Uri.EscapeDataString(definitionVersion);
+            }
             var result = await SendAsync(HttpMethod.Post, path, null, null).ConfigureAwait(false);
             if (result.IsSuccess)
             {
@@ -282,7 +323,8 @@ namespace SduiPoC.WinForms
 
         private string SessionCachePath(string pageId)
         {
-            return Path.Combine(_cacheDir, "session-" + Sanitize(pageId) + "-" + Sanitize(_user) + ".json");
+            var suffix = string.IsNullOrEmpty(PreviewVersion) ? string.Empty : "-preview-" + Sanitize(PreviewVersion);
+            return Path.Combine(_cacheDir, "session-" + Sanitize(pageId) + "-" + Sanitize(_user) + suffix + ".json");
         }
 
         private string DefinitionJsonPath(string pageId, string version)

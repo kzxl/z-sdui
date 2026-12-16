@@ -348,7 +348,8 @@ namespace SduiPoC.WinForms
             _definition = definition;
             _badgeLabel.Text = _offline ? "NGOẠI TUYẾN - DÙNG CACHE (CHỈ ĐỌC)" : string.Empty;
             _headerLabel.Text = (string.IsNullOrEmpty(definition.Title) ? definition.Id : definition.Title) +
-                "   [v" + session.Version + " | " + _client.User + "]";
+                "   [v" + session.Version + " | " + _client.User +
+                (session.Channel == "preview" ? " | preview" : string.Empty) + "]";
 
             bool needsRender = initial || _renderedVersion != session.Version;
             if (needsRender)
@@ -470,6 +471,59 @@ namespace SduiPoC.WinForms
             }
             UpdateSortGlyphs();
             UpdatePager();
+
+            // Semantic props (mọi renderer hiểu) + rendererHints namespace "winforms".
+            _grid.RowHeadersVisible = false;
+            _grid.ColumnHeadersHeight = 34;
+            _grid.RowTemplate.Height = 28;
+            _grid.AlternatingRowsDefaultCellStyle = new DataGridViewCellStyle();
+            if (_gridNode != null)
+            {
+                if (_gridNode.Dense)
+                {
+                    _grid.RowTemplate.Height = 24;
+                }
+                if (_gridNode.StripedRows)
+                {
+                    _grid.AlternatingRowsDefaultCellStyle.BackColor = Color.FromArgb(247, 249, 252);
+                }
+                var hints = GetRendererHints(_gridNode, "winforms");
+                int headerHeight;
+                if (TryGetHintInt(hints, "columnHeadersHeight", out headerHeight) && headerHeight >= 20 && headerHeight <= 80)
+                {
+                    _grid.ColumnHeadersHeight = headerHeight;
+                }
+                bool rowHeaders;
+                if (TryGetHintBool(hints, "rowHeadersVisible", out rowHeaders))
+                {
+                    _grid.RowHeadersVisible = rowHeaders;
+                }
+            }
+        }
+
+        private static Dictionary<string, string> GetRendererHints(UiNode node, string renderer)
+        {
+            if (node == null || node.RendererHints == null) return null;
+            Dictionary<string, string> hints;
+            return node.RendererHints.TryGetValue(renderer, out hints) ? hints : null;
+        }
+
+        private static bool TryGetHintInt(Dictionary<string, string> hints, string key, out int value)
+        {
+            value = 0;
+            if (hints == null) return false;
+            string raw;
+            if (!hints.TryGetValue(key, out raw) || string.IsNullOrEmpty(raw)) return false;
+            return int.TryParse(raw.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out value);
+        }
+
+        private static bool TryGetHintBool(Dictionary<string, string> hints, string key, out bool value)
+        {
+            value = false;
+            if (hints == null) return false;
+            string raw;
+            if (!hints.TryGetValue(key, out raw) || string.IsNullOrEmpty(raw)) return false;
+            return bool.TryParse(raw.Trim(), out value);
         }
 
         private void UpdateSortGlyphs()
@@ -882,7 +936,7 @@ namespace SduiPoC.WinForms
                     {
                         if (field.Component == "lookUp" && !string.IsNullOrEmpty(field.DataSource) && !_lookups.ContainsKey(field.DataSource))
                         {
-                            var lookup = await _client.LookupAsync(PageId, field.DataSource);
+                            var lookup = await _client.LookupAsync(PageId, field.DataSource, _session != null ? _session.Version : null);
                             _lookups[field.DataSource] = lookup.Items ?? new List<LookupItem>();
                         }
                     }

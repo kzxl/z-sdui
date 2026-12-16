@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Drawing;
 using System.IO;
 using System.Reflection;
 using System.Text;
@@ -149,6 +150,43 @@ namespace SduiPoC.WinForms
             }
             Check(conflict, "Query với definitionVersion cũ bị từ chối 409 UI_VERSION_CONFLICT");
 
+            // ---- Hồ sơ runtime + preview draft + rendererHints (1.1.0) ----
+            Check(session.Channel == "stable", "Session theo hồ sơ client nhận channel stable", session.Channel);
+
+            var previewClient = new SduiClient(baseUrl, "admin");
+            previewClient.PreviewVersion = "1.1.0";
+            UiPageDefinition previewDef = null;
+            bool previewOk = false;
+            try
+            {
+                var previewSession = await previewClient.GetSessionAsync(pageId);
+                previewOk = previewSession != null && previewSession.Version == "1.1.0" && previewSession.Channel == "preview";
+                if (previewOk) previewDef = await previewClient.GetDefinitionAsync(previewSession);
+            }
+            catch (SduiApiException) { }
+            Check(previewOk, "Admin preview draft 1.1.0 qua SduiClient = channel preview");
+            var previewGrid = FindNode(previewDef != null ? previewDef.Layout : null, "dataGrid");
+            Check(previewGrid != null && previewGrid.StripedRows && previewGrid.Dense,
+                "Definition 1.1.0 có semantic props stripedRows + dense");
+            Dictionary<string, string> winHints = null;
+            Check(previewGrid != null && previewGrid.RendererHints != null &&
+                previewGrid.RendererHints.TryGetValue("winforms", out winHints) &&
+                winHints["columnHeadersHeight"] == "38" && winHints["rowHeadersVisible"] == "false",
+                "Definition 1.1.0 có rendererHints.winforms đúng allowlist");
+
+            var editorPreview = new SduiClient(baseUrl, client.User);
+            editorPreview.PreviewVersion = "1.1.0";
+            bool previewForbidden = false;
+            try
+            {
+                await editorPreview.GetSessionAsync(pageId);
+            }
+            catch (SduiApiException ex)
+            {
+                previewForbidden = ex.StatusCode == 403 && ex.ErrorCode == "PREVIEW_FORBIDDEN";
+            }
+            Check(previewForbidden, "Editor preview draft bị 403 PREVIEW_FORBIDDEN");
+
             // ---- CRUD bằng SduiClient (Newtonsoft.Json trên net462) ----
             var admin = new SduiClient(baseUrl, "admin");
             var adminSession = await admin.GetSessionAsync(pageId);
@@ -227,6 +265,38 @@ namespace SduiPoC.WinForms
             var deleted = await admin.ActionAsync(pageId, "material.delete", deleteReq);
             Check(deleted != null && deleted.Ok && deleted.Message == "Đã xóa vật tư.",
                 "net462 client: material.delete dọn dữ liệu test thành công");
+
+            // ---- Renderer áp dụng semantic props + rendererHints.winforms ----
+            if (previewDef != null && grid != null)
+            {
+                var buildPage = typeof(ShellForm).GetMethod("BuildPage", BindingFlags.Instance | BindingFlags.NonPublic);
+                if (buildPage != null)
+                {
+                    buildPage.Invoke(form, new object[] { previewDef });
+                    bool applied = grid.RowTemplate.Height == 24 &&
+                        grid.ColumnHeadersHeight == 38 &&
+                        grid.RowHeadersVisible == false &&
+                        grid.AlternatingRowsDefaultCellStyle.BackColor == Color.FromArgb(247, 249, 252);
+                    Check(applied, "WinForms renderer áp dụng stripedRows/dense + rendererHints.winforms (height=38, dense=24, striped)",
+                        "rowHeight=" + grid.RowTemplate.Height + ", headerHeight=" + grid.ColumnHeadersHeight +
+                        ", rowHeaders=" + grid.RowHeadersVisible + ", altColor=" + grid.AlternatingRowsDefaultCellStyle.BackColor);
+                }
+            }
+        }
+
+        private static UiNode FindNode(UiNode node, string type)
+        {
+            if (node == null) return null;
+            if (node.Type == type) return node;
+            if (node.Children != null)
+            {
+                foreach (var child in node.Children)
+                {
+                    var found = FindNode(child, type);
+                    if (found != null) return found;
+                }
+            }
+            return null;
         }
 
         private static async Task<bool> WaitUntil(Func<bool> condition, int timeoutMs)

@@ -18,15 +18,18 @@ namespace SduiPoC.WinForms
                 return;
             }
 
-            // Cách chạy: SduiPoC.WinForms.exe [baseUrl] [demoUser]
+            // Cách chạy: SduiPoC.WinForms.exe [baseUrl] [demoUser] [previewVersion]
             // Ví dụ:     SduiPoC.WinForms.exe http://localhost:5080 editor
+            //            SduiPoC.WinForms.exe http://localhost:5080 admin 1.1.0
             string baseUrl = args.Length > 0 ? args[0] : "http://localhost:5080";
             string user = args.Length > 1 ? args[1] : "admin";
+            string previewVersion = args.Length > 2 ? args[2] : null;
 
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
 
             var client = new SduiClient(baseUrl, user);
+            client.PreviewVersion = previewVersion;
             Application.Run(new ShellForm(client));
         }
     }
