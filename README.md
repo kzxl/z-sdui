@@ -1,5 +1,7 @@
 # z-sdui — Server-Driven UI for WinForms/Web ERP
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 Feasibility research and a refined proof of concept (PoC) for a **Server-Driven UI (SDUI)** architecture targeting legacy and modern ERP clients.
 
 The PoC renders a single JSON UI Definition (`mds.materials.list`) with two independent renderers:
@@ -174,3 +176,7 @@ PoC measurements (localhost, in-memory — **not production benchmarks**):
 - The Web renderer uses vanilla JavaScript to prove the schema; production recommends React + Ant Design.
 - No admin UI for draft/publish/rollback; operations use the API. Offline mode is read-only.
 - No RAM/CPU/WebView2 startup benchmark has been performed.
+
+## License
+
+Released under the [MIT License](LICENSE).
